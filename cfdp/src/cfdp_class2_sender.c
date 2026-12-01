@@ -202,8 +202,8 @@ static cfdp_status_t process_incoming(cfdp2_sender_t *s,
     }
 
     /* Only accept PDUs from our active transaction */
-    if (hdr.source_entity_id != s->dest_entity_id ||
-        hdr.dest_entity_id   != s->source_entity_id ||
+    if (hdr.source_entity_id != s->source_entity_id ||
+        hdr.dest_entity_id   != s->dest_entity_id ||
         hdr.transaction_seq_num != s->seq_num) {
         fprintf(stderr, "[SENDER2] PDU from unknown transaction — ignored\n");
         return CFDP_OK;
@@ -357,8 +357,9 @@ cfdp_status_t cfdp2_sender_step(cfdp2_sender_t *s)
             return CFDP_OK;
         }
 
-        s->checksum = cfdp_checksum_modular(s->checksum,
-                                            file_buf, (size_t)nread);
+        /* Offset-aware: segments need not be a multiple of 4 octets */
+        s->checksum = cfdp_checksum_modular_at(s->checksum, s->bytes_sent,
+                                               file_buf, (size_t)nread);
 
         cfdp_file_data_pdu_t fd_pdu = {
             .offset   = s->bytes_sent,

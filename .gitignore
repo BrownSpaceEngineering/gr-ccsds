@@ -1,1 +1,11 @@
 pvdx/target
+
+# macOS and debugger clutter
+.DS_Store
+*.dSYM/
+
+# Build products
+*.o
+*.d
+*.a
+target/

@@ -62,6 +62,16 @@ uint32_t cfdp_checksum_modular(uint32_t sum,
     return sum;
 }
 
+uint32_t cfdp_checksum_modular_at(uint32_t sum, uint32_t offset,
+                                  const uint8_t *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        uint32_t position = (uint32_t)((offset + i) & 3u); /* 0 = most significant octet */
+        sum += (uint32_t)data[i] << (8u * (3u - position));
+    }
+    return sum;
+}
+
 /* -----------------------------------------------------------------------
  * CRC-32
  *

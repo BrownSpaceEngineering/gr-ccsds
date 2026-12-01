@@ -1,9 +1,46 @@
 #include "space_packet.h"
-#include "binary_reader.h"
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <vector>
+
+uint8_t BinaryReader::read_u8() {
+  if (pos >= data.size()) {
+    throw std::out_of_range("Tried to read out of binary reader range");
+  }
+
+  return data[pos++];
+}
+
+uint16_t BinaryReader::read_u16() {
+  uint16_t high = read_u8();
+  uint16_t low = read_u8();
+
+  return (high << 8) | low;
+}
+
+uint32_t BinaryReader::read_u32() {
+  uint32_t high = read_u16();
+  uint32_t low = read_u16();
+
+  return (high << 16) | low;
+}
+
+void BinaryWriter::write_u8(uint8_t num) { data.push_back(num); }
+
+void BinaryWriter::write_u16(uint16_t num) {
+  uint8_t high = num >> 8;
+  uint8_t low = num & 0xFF;
+
+  write_u8(high);
+  write_u8(low);
+}
+
+void BinaryWriter::write_u32(uint32_t num) {
+  write_u16(static_cast<uint16_t>(num >> 16));
+  write_u16(static_cast<uint16_t>(num & 0xFFFF));
+}
 
 SpacePacketPrimaryHeader::SpacePacketPrimaryHeader(BinaryReader &reader) {
   uint16_t metadata_bytes = reader.read_u16();
@@ -37,30 +74,53 @@ void SpacePacketPrimaryHeader::write(BinaryWriter &writer) {
 }
 
 SpacePacketSecondaryHeader::SpacePacketSecondaryHeader(BinaryReader &reader) {
-  // Supress unused var warnings
-  (void)reader;
+  timestamp = reader.read_u32();
+  boot_timestamp = reader.read_u32();
+  for (auto &c : callsign) {
+    c = reader.read_u8();
+  }
 }
 
 void SpacePacketSecondaryHeader::write(BinaryWriter &writer) {
-  // Supress unused var warnings
-  (void)writer;
+  writer.write_u32(timestamp);
+  writer.write_u32(boot_timestamp);
+  for (const auto c : callsign) {
+    writer.write_u8(c);
+  }
 }
 
 SpacePacket::SpacePacket(const std::vector<uint8_t> &bytes) {
   BinaryReader reader(bytes);
   this->primary_header = SpacePacketPrimaryHeader(reader);
+
+  // The packet data field holds the secondary header and the user data
+  std::size_t field_len =
+      static_cast<std::size_t>(this->primary_header.packet_data_length) + 1;
   if (this->primary_header.secondary_header_flag) {
+    if (field_len < SpacePacketSecondaryHeader::SIZE) {
+      throw std::length_error("Packet data length is shorter than the secondary header");
+    }
     this->secondary_header = SpacePacketSecondaryHeader(reader);
+    field_len -= SpacePacketSecondaryHeader::SIZE;
   } else {
     this->secondary_header = std::nullopt;
   }
 
-  for (int i = 0; i < this->primary_header.packet_data_length + 1; i++) {
+  for (std::size_t i = 0; i < field_len; i++) {
     data.push_back(reader.read_u8());
   }
 }
 
 std::vector<uint8_t> SpacePacket::to_bytes() {
+  const std::size_t field_len =
+      this->data.size() +
+      (this->secondary_header ? SpacePacketSecondaryHeader::SIZE : 0);
+  if (field_len == 0 || field_len > 65536) {
+    throw std::length_error("Packet data field must be 1 to 65536 octets");
+  }
+  this->primary_header.secondary_header_flag = this->secondary_header.has_value();
+  this->primary_header.packet_data_length = static_cast<uint16_t>(field_len - 1);
+
   std::vector<uint8_t> bytes;
   BinaryWriter writer(bytes);
 

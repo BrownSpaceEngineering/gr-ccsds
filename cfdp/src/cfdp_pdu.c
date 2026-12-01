@@ -159,7 +159,7 @@ int cfdp_decode_header(const uint8_t *buf, size_t buf_len,
 /* -----------------------------------------------------------------------
  * Metadata PDU data field (5.2.5)
  *
- * Byte 0:    [7:closure_requested][6-4:reserved][3-0:checksum_type]
+ * Byte 0:    [7:reserved][6:closure_requested][5-4:reserved][3-0:checksum_type]
  * Bytes 1-4: file size (uint32, big-endian)
  * Byte 5:    source filename length LV (Length-Value)
  * Bytes ...: source filename (not NUL-terminated on wire)
@@ -184,7 +184,7 @@ int cfdp_encode_metadata(const cfdp_metadata_pdu_t *meta,
 
     /* Flags byte */
     buf[pos++] = (uint8_t)(
-        ((meta->closure_requested ? 1u : 0u) << 7) |
+        ((meta->closure_requested ? 1u : 0u) << 6) |
         ((uint8_t)(meta->checksum_type) & 0x0Fu)
     );
 
@@ -216,7 +216,7 @@ int cfdp_decode_metadata(const uint8_t *buf, size_t buf_len,
     int pos = 1;  /* skip directive code */
 
     uint8_t flags = buf[pos++];
-    meta->closure_requested = (flags >> 7) & 0x01u;
+    meta->closure_requested = (flags >> 6) & 0x01u;
     meta->checksum_type = (cfdp_checksum_type_t)(flags & 0x0Fu);
 
     /* File size */

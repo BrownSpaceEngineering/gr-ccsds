@@ -5,6 +5,7 @@
  */
 
 #include "cfdp.h"
+#include "cfdp_class2.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -197,6 +198,75 @@ static void test_decode_truncated_header(void)
     CHECK(rc == CFDP_ERR_INVALID_PDU, "truncated header decode fails cleanly");
 }
 
+/* Chunks of odd lengths, summed with their file offsets, give the whole-file sum */
+static void test_checksum_unaligned_chunks(void)
+{
+    uint8_t data[1000];
+    for (size_t i = 0; i < sizeof(data); i++) data[i] = (uint8_t)(i * 37 + 11);
+    uint32_t whole = cfdp_checksum_modular(CFDP_MODULAR_SUM_INIT, data, sizeof(data));
+    uint32_t chunked = CFDP_MODULAR_SUM_INIT;
+    for (uint32_t off = 0; off < sizeof(data); off += 459) {
+        size_t n = sizeof(data) - off < 459 ? sizeof(data) - off : 459;
+        chunked = cfdp_checksum_modular_at(chunked, off, data + off, n);
+    }
+    CHECK(chunked == whole, "checksum of 459-octet chunks with offsets equals whole-file checksum");
+}
+
+/* -----------------------------------------------------------------------
+ * Wire bit positions (CCSDS 727.0-B-5, and the PVDX flight CFDP in
+ * fsw/PVDXosV2/src/tasks/cfdp/cfdp_pdu.c). Round trips alone cannot catch
+ * a field that both sides put in the same wrong place.
+ * ---------------------------------------------------------------------- */
+static void test_wire_bits(void)
+{
+    uint8_t buf[64];
+    cfdp_pdu_header_t hdr = {
+        .version = 1, .pdu_type = CFDP_PDU_FILE_DATA,
+        .direction = CFDP_DIR_TOWARD_RECEIVER, .tx_mode = CFDP_TX_MODE_ACKNOWLEDGED,
+        .entity_id_len = 4, .seq_num_len = 4,
+        .source_entity_id = 0x50564485u, .dest_entity_id = 0x02u, .transaction_seq_num = 7,
+    };
+    int n = cfdp_encode_header(&hdr, buf, sizeof(buf));
+    CHECK(n == 16, "4-octet IDs give a 16-octet header");
+    CHECK(((buf[0] >> 4) & 1u) == 1u, "File Data PDU sets the PDU type bit to 1");
+    CHECK(buf[3] == 0x33, "octet 3 encodes 4-octet entity IDs and sequence numbers");
+    hdr.pdu_type = CFDP_PDU_FILE_DIRECTIVE;
+    cfdp_encode_header(&hdr, buf, sizeof(buf));
+    CHECK(((buf[0] >> 4) & 1u) == 0u, "File Directive PDU clears the PDU type bit");
+
+    cfdp_metadata_pdu_t meta = { .closure_requested = true, .checksum_type = CFDP_CHECKSUM_MODULAR };
+    cfdp_encode_metadata(&meta, buf, sizeof(buf));
+    CHECK(buf[1] == 0x40, "Metadata closure requested is bit 6");
+
+    cfdp_ack_pdu_t ack = {
+        .acked_directive = CFDP_DIRECTIVE_FINISHED, .directive_subtype = 1,
+        .condition_code = CFDP_COND_NO_ERROR, .transaction_status = CFDP_TX_STATUS_TERMINATED,
+    };
+    cfdp2_encode_ack(&ack, buf, sizeof(buf));
+    CHECK(buf[1] == 0x51, "ACK(Finished) octet 1 is directive 5, subtype 0001");
+    CHECK(buf[2] == 0x02, "ACK transaction status is bits 1-0");
+    cfdp_ack_pdu_t ack_dec = {0};
+    cfdp2_decode_ack(buf, 3, &ack_dec);
+    CHECK(ack_dec.directive_subtype == 1, "ACK subtype decodes from bits 3-0");
+
+    cfdp_finished_pdu_t fin = {
+        .condition_code = CFDP_COND_NO_ERROR, .delivery_code = CFDP_DELIVERY_INCOMPLETE,
+        .file_status = CFDP_FILESTATUS_RETAINED,
+    };
+    int fin_len = cfdp2_encode_finished(&fin, buf, sizeof(buf));
+    CHECK(buf[1] == 0x06, "Finished delivery code is bit 2, file status bits 1-0");
+    CHECK(fin_len == 4 && buf[2] == 0x01 && buf[3] == 0x00,
+          "Finished carries the empty Filestore Response TLV the flight requires");
+
+    cfdp_finished_pdu_t fin_err = {
+        .condition_code = CFDP_COND_FILE_CHECKSUM_FAILURE, .delivery_code = CFDP_DELIVERY_COMPLETE,
+        .file_status = CFDP_FILESTATUS_DISCARDED_ERROR, .fault_entity_id = 0x02, .fault_entity_id_len = 4,
+    };
+    fin_len = cfdp2_encode_finished(&fin_err, buf, sizeof(buf));
+    CHECK(fin_len == 10 && buf[4] == 0x06 && buf[5] == 4 && buf[9] == 0x02,
+          "Finished with an error carries the Fault Location TLV");
+}
+
 /* -----------------------------------------------------------------------
  * Main
  * ---------------------------------------------------------------------- */
@@ -219,6 +289,10 @@ int main(void)
     printf("\n-- Checksum --\n");
     test_checksum_known();
     test_checksum_incremental();
+    test_checksum_unaligned_chunks();
+
+    printf("\n-- Wire bit positions --\n");
+    test_wire_bits();
 
     printf("\n-- Edge cases --\n");
     test_encode_buf_too_small();

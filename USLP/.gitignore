@@ -1,6 +1,9 @@
-USLP/PacketOutput.txt
-USLP/TestOutput.txt
-USLP/bytes.txt
-USLP/build/
-USLP/bin/
-cfdp/bin/
+# Paths here are relative to USLP/
+/build/
+/bin/
+
+# Written by the demo (bin/uslp) on every run
+/PacketOutput.txt
+/TestOutput.txt
+/BitOutput.txt
+/bytes.txt

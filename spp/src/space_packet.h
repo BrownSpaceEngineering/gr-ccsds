@@ -1,11 +1,37 @@
 #pragma once
 
-#include "binary_reader.h"
-#include "binary_writer.h"
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
+
+class BinaryReader {
+private:
+  const std::vector<uint8_t> &data;
+  std::size_t pos = 0;
+
+public:
+  BinaryReader(const std::vector<uint8_t> &data) : data(data) {}
+
+  uint8_t read_u8();
+  uint16_t read_u16();
+  uint32_t read_u32();
+  std::size_t remaining() const { return data.size() - pos; }
+};
+
+class BinaryWriter {
+private:
+  std::vector<uint8_t> &data;
+
+public:
+  BinaryWriter(std::vector<uint8_t> &data) : data(data) {}
+
+  void write_u8(uint8_t num);
+  void write_u16(uint16_t num);
+  void write_u32(uint32_t num);
+};
 
 enum PacketType : uint8_t {
   TELEMETRY,
@@ -52,11 +78,19 @@ public:
   void write(BinaryWriter &writer);
 };
 
+// PVDX secondary header, the layout of spp_secondary_packet_header_t in
+// fsw/PVDXosV2/src/ccsds/spp.h: timestamp (u32), boot_timestamp (u32), then
+// the 6-octet callsign as is. Integers are sent most significant octet first.
+// The satellite sets its clock from the timestamp of every uplinked packet.
 class SpacePacketSecondaryHeader {
-  // Can contain either time code, ancillary data field, or neither
-  // TODO: Should probably talk to ADCS about what (if anything) we want here
-
 public:
+  static constexpr std::size_t CALLSIGN_SIZE = 6;
+  static constexpr std::size_t SIZE = 8 + CALLSIGN_SIZE;
+
+  uint32_t timestamp = 0;      // Unix time in seconds
+  uint32_t boot_timestamp = 0; // Unix time of the sender's boot
+  std::array<uint8_t, CALLSIGN_SIZE> callsign{};
+
   SpacePacketSecondaryHeader() {}
 
   SpacePacketSecondaryHeader(BinaryReader &reader);
@@ -75,7 +109,12 @@ public:
 
   SpacePacket() {}
 
+  // Throws std::out_of_range if bytes is shorter than the header says, and
+  // std::length_error if the data length cannot hold the secondary header.
   SpacePacket(const std::vector<uint8_t> &bytes);
 
+  // Sets secondary_header_flag from secondary_header and computes
+  // packet_data_length, as spp_packet_serialize does on the satellite.
+  // Throws std::length_error if the data field is empty or over 65536 octets.
   std::vector<uint8_t> to_bytes();
 };

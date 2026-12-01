@@ -44,7 +44,9 @@
  * in memory (cfdp2_gap_list_t) is independent and grows with the file;
  * when there are more gaps than fit in one NAK the receiver sends several.
  */
+#ifndef CFDP_MAX_NAK_GAPS
 #define CFDP_MAX_NAK_GAPS      64
+#endif
 
 /*
  * Initial capacity of a gap list.  Lists grow by doubling as needed.
@@ -52,9 +54,16 @@
  */
 #define CFDP_GAP_LIST_INITIAL  256
 
-/* Retransmission / ACK timer defaults (seconds) */
+/* Retransmission / ACK timer defaults (seconds).
+ * Every limit in this header can be set at build time with -D<NAME>=<value>.
+ * Every source file in one program must use the same values, because
+ * CFDP_MAX_NAK_GAPS sizes cfdp_nak_pdu_t. */
+#ifndef CFDP_ACK_TIMEOUT_S
 #define CFDP_ACK_TIMEOUT_S      5
+#endif
+#ifndef CFDP_ACK_RETRY_LIMIT
 #define CFDP_ACK_RETRY_LIMIT    3
+#endif
 
 /*
  * How long the receiver waits for straggling data after EOF (seconds)
@@ -62,21 +71,27 @@
  * data arrives, so the limit bounds *consecutive silent* rounds rather
  * than total NAK rounds — a lossy but live link keeps going.
  */
+#ifndef CFDP_CHECK_TIMEOUT_S
 #define CFDP_CHECK_TIMEOUT_S    5
+#endif
+#ifndef CFDP_CHECK_RETRY_LIMIT
 #define CFDP_CHECK_RETRY_LIMIT  3
+#endif
 
 /*
  * Minimum spacing between "please resend Metadata" NAKs the receiver
  * emits while it is getting data for a transaction it has no Metadata
  * for (seconds).
  */
+#ifndef CFDP_METADATA_NAK_INTERVAL_S
 #define CFDP_METADATA_NAK_INTERVAL_S 1
+#endif
 
 /* -----------------------------------------------------------------------
  * Finished PDU (5.2.3)
  *
  * Wire layout (data field, after directive code byte 0x05):
- *   Byte 1: [7-4: condition_code][3: delivery_code][2-0: file_status]
+ *   Byte 1: [7-4: condition_code][3: spare][2: delivery_code][1-0: file_status]
  *
  * delivery_code: 0 = data complete, 1 = data incomplete
  * file_status:   0 = discarded on error, 1 = discarded by user request,
@@ -95,19 +110,32 @@ typedef enum {
     CFDP_FILESTATUS_UNREPORTED        = 3,
 } cfdp_file_status_t;
 
+/*
+ * TLVs after the status octet. The PVDX flight CFDP (fsw/PVDXosV2/src/tasks/
+ * cfdp/cfdp_pdu.c) rejects a Finished PDU without a Filestore Response TLV,
+ * and, for most error conditions, without a Fault Location TLV. The standard
+ * makes both optional. The flight sends an empty Filestore Response (01 00),
+ * so the encoder does the same.
+ */
+#define CFDP_TLV_FILESTORE_RESPONSE  0x01
+#define CFDP_TLV_ENTITY_ID           0x06
+
 typedef struct {
     cfdp_condition_code_t  condition_code;
     cfdp_delivery_code_t   delivery_code;
     cfdp_file_status_t     file_status;
+    /* Fault Location TLV, sent when condition_code is not NO_ERROR and
+     * fault_entity_id_len is 1-4 (the entity that found the fault) */
+    uint32_t               fault_entity_id;
+    uint8_t                fault_entity_id_len;
 } cfdp_finished_pdu_t;
 
 /* -----------------------------------------------------------------------
  * ACK PDU (5.2.4)
  *
  * Wire layout (data field, after directive code byte 0x06):
- *   Byte 1: [7-4: directive_code_being_acked][3-2: directive_subtype]
- *           [1-0: spare]
- *   Byte 2: [7-4: condition_code][3: spare][2-0: transaction_status]
+ *   Byte 1: [7-4: directive_code_being_acked][3-0: directive_subtype]
+ *   Byte 2: [7-4: condition_code][3-2: spare][1-0: transaction_status]
  *
  * directive_subtype: 0 for ACK(EOF), 1 for ACK(Finished) per Blue Book.
  * transaction_status: 0=undefined, 1=active, 2=terminated, 3=unrecognised.

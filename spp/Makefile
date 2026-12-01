@@ -9,9 +9,16 @@ TEST_BIN = $(patsubst test/%.cpp,bin/%,$(TEST_SRC))
 
 NAME = spp
 
-.PHONY: all run test clean
+.PHONY: all lib run test clean
 
-all: bin/$(NAME)
+all: bin/$(NAME) lib
+
+# Library without main.cpp, for programs that link SPP (see ../stack)
+lib: build/libspp.a
+
+build/libspp.a: $(TEST_OBJ)
+	@mkdir -p $(@D)
+	ar rcs $@ $^
 
 run: bin/$(NAME)
 	./bin/$(NAME)

@@ -31,9 +31,10 @@ typedef enum {
     CFDP_DIR_TOWARD_SENDER   = 1,
 } cfdp_direction_t;
 
+/* PDU type bit (CCSDS 727.0-B-5 5.1.1): 0 = File Directive, 1 = File Data */
 typedef enum {
-    CFDP_PDU_FILE_DATA  = 0,
-    CFDP_PDU_FILE_DIRECTIVE = 1,
+    CFDP_PDU_FILE_DIRECTIVE = 0,
+    CFDP_PDU_FILE_DATA      = 1,
 } cfdp_pdu_type_t;
 
 typedef enum {
@@ -319,6 +320,16 @@ int cfdp_decode_eof(const uint8_t *buf, size_t buf_len,
  */
 uint32_t cfdp_checksum_modular(uint32_t sum,
                                const uint8_t *data, size_t len);
+
+/**
+ * Same sum, for a chunk that starts at file offset `offset`. Each octet goes in
+ * the word position its file offset gives it, so chunks of any length (such as
+ * File Data segments that are not a multiple of 4 octets) add up to the
+ * whole-file checksum. cfdp_checksum_modular is only right for chunks that
+ * start on a 4-octet boundary.
+ */
+uint32_t cfdp_checksum_modular_at(uint32_t sum, uint32_t offset,
+                                  const uint8_t *data, size_t len);
 
 /* --- Sender ----------------------------------------------------------- */
 

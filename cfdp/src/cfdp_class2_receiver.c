@@ -96,9 +96,12 @@ static cfdp_status_t send_pdu(cfdp2_receiver_t *r,
         .data_field_len      = data_len,
         .entity_id_len       = r->entity_id_len,
         .seq_num_len         = r->seq_num_len,
-        /* Swap source/dest: the receiver's source is the original sender */
-        .source_entity_id    = r->dest_entity_id,
-        .dest_entity_id      = r->source_entity_id,
+        /* The header names the transaction, not the PDU's sender: the source
+         * entity is always the entity that started the transaction (CCSDS
+         * 727.0-B-5 5.1). The direction bit says which way this PDU goes.
+         * The PVDX flight CFDP matches replies on this (cfdp_utils.c). */
+        .source_entity_id    = r->source_entity_id,
+        .dest_entity_id      = r->dest_entity_id,
         .transaction_seq_num = r->seq_num,
     };
 
@@ -234,12 +237,14 @@ static cfdp_status_t send_finished_pdu(cfdp2_receiver_t *r,
                                        cfdp_condition_code_t cond,
                                        cfdp_delivery_code_t delivery)
 {
-    uint8_t data_field[8];
+    uint8_t data_field[16];
 
     cfdp_finished_pdu_t fin = {
-        .condition_code = cond,
-        .delivery_code  = delivery,
-        .file_status    = CFDP_FILESTATUS_RETAINED,
+        .condition_code      = cond,
+        .delivery_code       = delivery,
+        .file_status         = CFDP_FILESTATUS_RETAINED,
+        .fault_entity_id     = r->dest_entity_id, /* We found the fault */
+        .fault_entity_id_len = r->entity_id_len,
     };
 
     int encoded = cfdp2_encode_finished(&fin, data_field, sizeof(data_field));

@@ -18,6 +18,7 @@
 #include <common/packing.h>
 #include <common/tests.h>
 #include <chrono>
+#include <memory>
 
 // Helper to generate dummy CCSDS/CFDP packet payloads with valid headers
 BitBuffer<MAX_MESSAGE_LENGTH> CreateDummyPacket(uint8_t fillByte, size_t numBytes) {
@@ -264,9 +265,19 @@ void RunUslpTemporalStandardsTest() {
         }
     };
 
+    // VC_COUNT is 6 for PVDX: VCs 3-5 copy VC 2, and the OID channel moves to the last slot
+    auto& vcs = testParams.virtualChannelConfigs;
+    vcs[NUM_ACTIVE_CHANNELS - 1] = vcs[3];
+    for (uint8_t v = 3; v < VC_COUNT; v++) {
+        vcs[v] = vcs[2];
+        vcs[v].VCID = v;
+    }
+
     // Instantiate stack
     CCS_SLConfig ccs_slConfig;
-	USLP uslp(testParams, ccs_slConfig);
+	// Heap-allocated: one USLP instance holds several MiB of fixed-size buffers
+	auto uslpOwner = std::make_unique<USLP>(testParams, ccs_slConfig);
+	USLP& uslp = *uslpOwner;
 
     // Give background threads a brief moment to spin up
     std::this_thread::sleep_for(std::chrono::milliseconds(50));

@@ -7,41 +7,32 @@ COMMON_SRCS := $(wildcard src/common/src/*.cpp)
 # Object files
 OBJS := $(patsubst src/common/src/%.cpp, build/%.o, $(COMMON_SRCS))
 
+# Everything except the demo main(), for programs that link USLP (see ../stack)
+LIB_OBJS := $(filter-out build/main.o, $(OBJS))
+LIB := build/libuslp.a
+
 # Dependency files
 DEPS := $(OBJS:.o=.d)
 
-# Programs to build
+# Programs to build. All three are the same demo, as before main() moved to main.cpp.
 PROGS := uslp packing utils
 
-.PHONY: all clean
+.PHONY: all lib clean
 
-all: $(PROGS)
+all: $(PROGS) lib
+
+lib: $(LIB)
+
+$(LIB): $(LIB_OBJS)
+	@mkdir -p $(@D)
+	ar rcs $@ $^
 
 # Build programs
-uslp: build/uslp.o $(OBJS) | bin
-	$(CXX) $^ -o bin/$@
+$(PROGS): build/main.o $(LIB) | bin
+	$(CXX) build/main.o $(LIB) -o bin/$@
 
-packing: build/packing.o $(OBJS) | bin
-	$(CXX) $^ -o bin/$@
-
-utils: build/utils.o $(OBJS) | bin
-	$(CXX) $^ -o bin/$@
-
-# Compile common object files
+# Compile object files
 build/%.o: src/common/src/%.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-# Programs specific object files
-build/uslp.o: src/common/src/uslp.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-build/packing.o: src/common/src/packing.cpp
-	@mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-build/utils.o: src/common/src/utils.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

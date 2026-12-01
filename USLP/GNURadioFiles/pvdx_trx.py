@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""PVDX UHF radio for the ground stack: one HackRF, switched between RX and TX.
+
+Radio settings come from the working flowgraphs in Files/ (2GFSK.grc for TX,
+GFSKrecieveside.grc for RX): 2 MS/s, 50 ksym/s, h = 0.5, BT = 0.5, the same
+filter, demodulator and HackRF gains.
+
+UDP interface with gr-ccsds/stack (radio_udp.h):
+  port 5000 in:  one datagram = one whole burst (preamble, SFD, frame), sent as is
+  port 5001 out: one datagram = the octets after each detected preamble + SFD
+
+The radio receives until bursts arrive, transmits them as one batch, then goes
+back to receiving. --loopback runs the TX samples straight into the RX chain
+with no hardware, to test modulation and framing.
+"""
+
+import argparse
+import gc
+import math
+import socket
+import time
+
+import numpy as np
+import pmt
+from gnuradio import blocks, channels, digital, gr
+from gnuradio.filter import firdes, freq_xlating_fir_filter_ccc
+
+SYMBOL_RATE = 50e3  # AT86RF215_FSK_SRATE_50
+H = 0.5             # AT86RF215_MIDX_1
+# Last two preamble octets (0x55) + SFD 0x7209 sent LSB first (90 4E), see stack/phy.h.
+# 32 bits keep false syncs in random data rare at a 3-bit threshold.
+ACCESS_CODE = "0101010101010101" + format(0x90, "08b") + format(0x4E, "08b")
+
+
+def sensitivity(samp_rate):
+    return 2 * math.pi * (H * SYMBOL_RATE / 2) / samp_rate
+
+
+class SfdCapture(gr.sync_block):
+    """After each "sfd" tag, collects `octets` octets (MSB first) and sends them by UDP."""
+
+    def __init__(self, octets, host, port):
+        gr.sync_block.__init__(self, "sfd_capture", in_sig=[np.uint8], out_sig=None)
+        self.nbits = octets * 8
+        self.dest = (host, port)
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.active = []  # bit lists of captures in progress
+        self.sent = 0
+
+    def send(self, bits):
+        data = np.packbits(np.array(bits, dtype=np.uint8)).tobytes()
+        self.sock.sendto(data, self.dest)
+        self.sent += 1
+
+    def work(self, input_items, output_items):
+        n = len(input_items[0])
+        tags = self.get_tags_in_window(0, 0, n, pmt.intern("sfd"))
+        if not tags and not self.active:
+            return n
+        bits = input_items[0] & 1
+        start = self.nitems_read(0)
+        # Captures already running take bits from the start of this window
+        cuts = [(0, cap) for cap in self.active]
+        cuts += [(t.offset - start, []) for t in tags]
+        self.active = []
+        for index, cap in cuts:
+            cap.extend(bits[index:index + self.nbits - len(cap)].tolist())
+            if len(cap) >= self.nbits:
+                self.send(cap)
+            else:
+                self.active.append(cap)
+        return len(bits)
+
+    def flush(self):
+        """Sends partial captures, for example when RX stops to transmit."""
+        for cap in self.active:
+            if len(cap) >= 16 * 8:
+                self.send(cap[: len(cap) // 8 * 8])
+        self.active = []
+
+
+def rx_chain(tb, source, samp_rate, capture, threshold):
+    """GFSKrecieveside.grc: filter, decimate to 8 samples per symbol, demodulate, find the SFD."""
+    decim = int(round(samp_rate / (8 * SYMBOL_RATE)))
+    xlate = freq_xlating_fir_filter_ccc(decim, firdes.low_pass(1, samp_rate, 150e3, 100e3), 0, samp_rate)
+    demod = digital.gfsk_demod(samples_per_symbol=8, sensitivity=sensitivity(samp_rate), gain_mu=0.175,
+                               mu=0.5, omega_relative_limit=0.001, freq_error=0.0)
+    tagger = digital.correlate_access_code_tag_bb(ACCESS_CODE, threshold, "sfd")
+    tb.connect(source, xlate, demod, tagger, capture)
+
+
+def modulate(octets, samp_rate):
+    """2GFSK.grc: GFSK modulator, 40 samples per symbol, BT 0.5. Returns complex samples."""
+    tb = gr.top_block()
+    src = blocks.vector_source_b(list(octets), False)
+    mod = digital.gfsk_mod(samples_per_symbol=int(samp_rate / SYMBOL_RATE), sensitivity=sensitivity(samp_rate),
+                           bt=0.5, verbose=False, log=False, do_unpack=True)
+    sink = blocks.vector_sink_c()
+    tb.connect(src, mod, sink)
+    tb.run()
+    return np.array(sink.data(), dtype=np.complex64)
+
+
+def hackrf(kind, args):
+    """osmosdr source or sink with the gains of the working flowgraphs."""
+    import osmosdr
+    dev = osmosdr.source(args=args.device) if kind == "rx" else osmosdr.sink(args=args.device)
+    dev.set_sample_rate(args.samp_rate)
+    dev.set_center_freq(args.freq, 0)
+    dev.set_freq_corr(args.ppm, 0)
+    dev.set_antenna("", 0)
+    dev.set_bandwidth(0, 0)
+    if kind == "rx":
+        dev.set_dc_offset_mode(0, 0)
+        dev.set_iq_balance_mode(0, 0)
+        dev.set_gain_mode(False, 0)
+        dev.set_gain(args.rx_gain, 0)
+        dev.set_if_gain(args.rx_if_gain, 0)
+        dev.set_bb_gain(args.rx_bb_gain, 0)
+    else:
+        dev.set_gain(args.tx_gain, 0)
+        dev.set_if_gain(args.tx_if_gain, 0)
+        dev.set_bb_gain(args.tx_bb_gain, 0)
+    return dev
+
+
+class Radio:
+    def __init__(self, args):
+        self.args = args
+        self.capture = SfdCapture(args.capture, args.stack_host, args.rx_port)
+        self.rx_tb = None
+
+    def start_rx(self):
+        if self.args.loopback:
+            return
+        self.rx_tb = gr.top_block()
+        rx_chain(self.rx_tb, hackrf("rx", self.args), self.args.samp_rate, self.capture, self.args.threshold)
+        self.rx_tb.start()
+
+    def stop_rx(self):
+        if self.rx_tb is not None:
+            self.rx_tb.stop()
+            self.rx_tb.wait()
+            self.rx_tb = None
+            gc.collect()  # Releases the HackRF before the TX flowgraph opens it
+        self.capture.flush()
+
+    def modulate(self, bursts):
+        # Two octets of 0x55 after the batch flush the modulator's Gaussian filter
+        return modulate(b"".join(bursts) + b"\x55\x55", self.args.samp_rate)
+
+    def transmit(self, samples):
+        if self.args.loopback:
+            self.loopback(samples)
+            return
+        tail = np.zeros(int(0.02 * self.args.samp_rate), dtype=np.complex64)  # Flushes the sink buffers
+        tb = gr.top_block()
+        tb.connect(blocks.vector_source_c(np.concatenate([samples, tail]), False), hackrf("tx", self.args))
+        tb.run()
+        del tb
+        gc.collect()
+
+    def loopback(self, samples):
+        # Silence before the burst, and after it long enough for every capture to fill
+        rate = self.args.samp_rate
+        after = int((self.args.capture * 8 + 64) / SYMBOL_RATE * rate)
+        iq = np.concatenate([np.zeros(int(0.002 * rate), np.complex64), samples, np.zeros(after, np.complex64)])
+        tb = gr.top_block()
+        noise = 10 ** (-self.args.snr_db / 20)
+        channel = channels.channel_model(noise_voltage=noise, frequency_offset=self.args.freq_offset / rate)
+        tb.connect(blocks.vector_source_c(iq, False), channel)
+        rx_chain(tb, channel, rate, self.capture, self.args.threshold)
+        tb.run()
+        self.capture.flush()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--freq", type=float, default=437.765e6, help="Hz (flight UHF_FREQ_HZ)")
+    p.add_argument("--samp-rate", type=float, default=2e6)
+    p.add_argument("--device", default="", help='osmosdr device string, for example "hackrf=0"')
+    p.add_argument("--ppm", type=float, default=0)
+    p.add_argument("--tx-gain", type=float, default=10)
+    p.add_argument("--tx-if-gain", type=float, default=20)
+    p.add_argument("--tx-bb-gain", type=float, default=20)
+    p.add_argument("--rx-gain", type=float, default=14)
+    p.add_argument("--rx-if-gain", type=float, default=16)
+    p.add_argument("--rx-bb-gain", type=float, default=20)
+    p.add_argument("--tx-port", type=int, default=5000, help="bursts from the stack")
+    p.add_argument("--rx-port", type=int, default=5001, help="captures to the stack")
+    p.add_argument("--stack-host", default="127.0.0.1")
+    p.add_argument("--capture", type=int, default=1100, help="octets sent after each SFD")
+    p.add_argument("--threshold", type=int, default=3, help="access code bit errors allowed")
+    p.add_argument("--hang-ms", type=float, default=50, help="wait this long for more bursts before TX")
+    p.add_argument("--loopback", action="store_true", help="no hardware: TX samples go into the RX chain")
+    p.add_argument("--snr-db", type=float, default=30, help="loopback noise")
+    p.add_argument("--freq-offset", type=float, default=0, help="loopback frequency offset, Hz")
+    args = p.parse_args()
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", args.tx_port))
+    radio = Radio(args)
+    radio.start_rx()
+    print(f"pvdx_trx: {'loopback' if args.loopback else 'HackRF'} at {args.freq / 1e6:.3f} MHz, "
+          f"bursts on UDP {args.tx_port}, captures to {args.stack_host}:{args.rx_port}", flush=True)
+    try:
+        while True:
+            sock.settimeout(None)
+            bursts = [sock.recv(65536)]
+            sock.settimeout(args.hang_ms / 1000)
+            try:
+                while True:
+                    bursts.append(sock.recv(65536))
+            except socket.timeout:
+                pass
+            t0 = time.monotonic()
+            samples = radio.modulate(bursts)  # Before stopping RX: needs no radio
+            radio.stop_rx()
+            radio.transmit(samples)
+            radio.start_rx()
+            print(f"pvdx_trx: sent {len(bursts)} bursts in {time.monotonic() - t0:.2f} s "
+                  f"(captures so far: {radio.capture.sent})", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        radio.stop_rx()
+
+
+if __name__ == "__main__":
+    main()

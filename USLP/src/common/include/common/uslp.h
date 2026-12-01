@@ -20,6 +20,7 @@
 #include <common/ccs_sl.h>
 #include <string>
 #include <string_view>
+#include <functional>
 #include <set>
 #include <cstdint>
 #include <chrono>
@@ -60,8 +61,8 @@ public:
         m_lastFrameTime = std::chrono::steady_clock::now();
     }
 
-    // Handled by VCP.request
-    void processIncomingPacket(
+    // Handled by VCP.request. Returns false if the accumulator has no room for the packet
+    bool processIncomingPacket(
         const BitBuffer<MAX_MESSAGE_LENGTH>& packetBytes, 
         uint32_t GVCID, 
         uint8_t pvn, 
@@ -79,7 +80,7 @@ public:
         }
 
         // Pass metadata to the accumulation buffer
-        m_accumulationBuffer.insert(&packetBytes.data[0], packetBytes.length, sduId, pvn, serviceType);
+        return m_accumulationBuffer.insert(&packetBytes.data[0], packetBytes.length, sduId, pvn, serviceType);
     }
 };
 
@@ -187,7 +188,9 @@ public:
         m_virtualChannels[idleIndex].accumulator.m_fixedTfdzSize = m_dataZoneLength;
 
         PrintVCIDMapping();
-        InitNetworkSocket();
+        if (managedParams.runtime.sendToGnuRadio) {
+            InitNetworkSocket();
+        }
 
         // Spawning threads at the VERY END of constructor to ensure all members 
         // (packer, queues, virtualChannels) are fully initialized in memory first.
@@ -196,9 +199,11 @@ public:
         m_receptionThread = std::thread(&USLP::AllFramesReceptionThread, this);
         m_packetsWriterThread = std::thread(&USLP::CompletedPacketsWriterThread, this);
 
-        std::ofstream outFile("TestOutput.txt", std::ios::trunc);
-        outFile = std::ofstream("PacketOutput.txt", std::ios::trunc);
-        outFile = std::ofstream("BitOutput.txt", std::ios::trunc);
+        if (managedParams.runtime.writeDebugFiles) {
+            std::ofstream outFile("TestOutput.txt", std::ios::trunc);
+            outFile = std::ofstream("PacketOutput.txt", std::ios::trunc);
+            outFile = std::ofstream("BitOutput.txt", std::ios::trunc);
+        }
     }
 
     ~USLP() {
@@ -268,9 +273,19 @@ public:
         USLPContext context); // Converts part of message into the data that will be wrapped in a transfer frame
     BitBuffer<MAX_DATA_SIZE> DataToStream(MessageType type, BitBuffer<MAX_MESSAGE_LENGTH> message); // Converts higher level input data into a stream of bytes for the physical layer
 
-    // Sending methods
-    void VCPRequest(
+    // Sending methods. Both return false if the packet was not accepted
+    // (bad VCID, too long for a variable-length frame, or no room in the accumulator).
+    bool VCPRequest(
         BitBuffer<MAX_MESSAGE_LENGTH> packet, 
+        uint32_t GVCID,
+        uint8_t PVN,
+        uint32_t SDU_ID,
+        ServiceType serviceType);
+    // Same as above without the 64 KiB copy. On a VC with FrameType::VARIABLE the packet
+    // goes out at once in its own frame (TFDZ construction rule 0b111), as PVDX expects.
+    bool VCPRequest(
+        const uint8_t* packet,
+        size_t length,
         uint32_t GVCID,
         uint8_t PVN,
         uint32_t SDU_ID,
@@ -328,6 +343,25 @@ public:
     void RegisterVcpNotifyCallback(decltype(m_vcpNotifyCallback) cb) {
         m_vcpNotifyCallback = cb;
     }
+
+    // Called with every serialized transfer frame (before the C&S sublayer) on the multiplexer thread
+    using FrameSink = std::function<void(const uint8_t* frame, size_t length)>;
+    // Called with every complete packet received, and the VCID it came on
+    using PacketSink = std::function<void(uint8_t vcid, const uint8_t* packet, size_t length)>;
+
+    void RegisterFrameSink(FrameSink sink) {
+        std::lock_guard<std::mutex> lock(m_sinkMtx);
+        m_frameSink = std::move(sink);
+    }
+    void RegisterPacketSink(PacketSink sink) {
+        std::lock_guard<std::mutex> lock(m_sinkMtx);
+        m_packetSink = std::move(sink);
+    }
+
+    // Queues one received transfer frame for the receive path. Octets past the length in
+    // the frame's primary header (such as a radio checksum) are ignored. Returns false if
+    // the frame is too short or too long to hold.
+    bool ReceiveFrame(const uint8_t* frame, size_t length);
 private:
     /**
      * @brief Turns the configured transfer frame length into a data zone length.
@@ -371,6 +405,9 @@ private:
         return dataZoneLength;
     }
 
+    // Builds and queues one variable-length frame holding exactly one packet
+    bool SendPacketInOwnFrame(const uint8_t* packet, size_t length, uint8_t VCID, uint32_t sduId);
+
     void InitNetworkSocket();
     void CleanupNetworkSocket();
     void SendToGNURadio(const BitBuffer<MAX_CCS_SL_FRAME_LENGTH>& serializedBytes);
@@ -403,4 +440,9 @@ private:
     uint64_t m_crcErrorCount = 0; // Global counter tracking frames discarded due to checksum failures
     std::thread m_receptionThread; // Thread handle managing the background AllFramesReception processing loop
     std::thread m_packetsWriterThread; // Writes received packets out to disc
+
+    std::mutex m_variableTxMtx; // Keeps the VC frame count read and increment together for variable-length frames
+    std::mutex m_sinkMtx;
+    FrameSink m_frameSink;
+    PacketSink m_packetSink;
 };

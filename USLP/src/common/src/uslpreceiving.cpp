@@ -19,6 +19,23 @@
 #include <common/tests.h>
 #include <chrono>
 
+bool USLP::ReceiveFrame(const uint8_t* frame, size_t length) {
+    // 7 fixed primary header octets carry the frame length field (octets 4-5)
+    if (frame == nullptr || length < 7) {
+        std::cerr << "[ERROR] USLP ReceiveFrame: frame of " << length << " octets is too short\n";
+        return false;
+    }
+    size_t frameLength = ((static_cast<size_t>(frame[4]) << 8) | frame[5]) + 1;
+    if (frameLength > length || frameLength > MAX_TRANSFER_FRAME_LENGTH) {
+        std::cerr << "[ERROR] USLP ReceiveFrame: header gives " << frameLength << " octets, "
+                  << length << " were received\n";
+        return false;
+    }
+    // Anything after the frame (such as the radio's own checksum) is not part of it
+    m_receptionQueue.push(BitBuffer<MAX_TRANSFER_FRAME_LENGTH>(frame, frameLength));
+    return true;
+}
+
 // Reads from reception queue, processes frame if present
 void USLP::AllFramesReceptionThread() {
     constexpr auto TICK_RATE = std::chrono::milliseconds(20);
@@ -154,6 +171,25 @@ void USLP::VCPacketExtraction(TFDataField& TFDF, uint8_t VCID) {
     RxVirtualChannelState& rxState = m_rxVirtualChannels[vcidIndex];
     const uint8_t* tfdz_data = &TFDF.TFDZ.data[0];
     size_t tfdz_len = TFDF.TFDZ.length;
+
+    // Rule 0b111: the frame holds exactly one whole packet, with no pointer and no padding.
+    // A registered packet sink gets it straight away, without the 64 KiB queue copies.
+    if (TFDF.header.TFDZConstructionRules == NO_SEGMENT_CONSTRUCTION_RULE) {
+        if (tfdz_len == 0) {
+            return;
+        }
+        PacketSink packetSink;
+        {
+            std::lock_guard<std::mutex> sinkLock(m_sinkMtx);
+            packetSink = m_packetSink;
+        }
+        if (packetSink) {
+            packetSink(VCID, tfdz_data, tfdz_len);
+        } else {
+            rxState.completedPacketsQueue.push(BitBuffer<MAX_MESSAGE_LENGTH>(tfdz_data, tfdz_len));
+        }
+        return;
+    }
 
     uint16_t fhp = TFDF.header.firstHeaderLastValidOctetPointer;
     size_t idx = 0;

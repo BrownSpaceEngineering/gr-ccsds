@@ -156,7 +156,7 @@ bool USLP::IsValidPVN(uint8_t PVN) {
 	return true;
 }
 
-void USLP::VCPRequest(
+bool USLP::VCPRequest(
         BitBuffer<MAX_MESSAGE_LENGTH> packet, 
         uint32_t GVCID,
         uint8_t PVN,
@@ -164,23 +164,96 @@ void USLP::VCPRequest(
         ServiceType serviceType) {
 	if (!IsValidPVN(PVN)) { // Unfinished logic, always returns true
 		std::cerr << "Invalid PVN provided\n";
-		return;
+		return false;
 	}
 
 	if (packet.length > MAX_MESSAGE_LENGTH) {
 		std::cerr << "Provided length longer than maximum allowed packet size\n";
+		return false;
 	}
 
 	uint8_t VCID = static_cast<uint8_t>(VC_BITMASK & GVCID);
 	int8_t vcidIndex = GetChannelByVCID(VCID, m_vcidToIndex);
 
-	if (vcidIndex >= 0) {
-		VirtualChannelAccumulator& accumulator = m_virtualChannels[vcidIndex].accumulator;
-		
-		accumulator.processIncomingPacket(packet, GVCID, PVN, SDU_ID, serviceType);
-	} else {
+	if (vcidIndex < 0 || VCID == IDLE_VCID) {
 		std::cerr << "Invalid GVCID provided\n";
+		return false;
 	}
+
+	if (managedParams.virtualChannelConfigs[vcidIndex].frameType == USLPConfig::FrameType::VARIABLE) {
+		return SendPacketInOwnFrame(packet.data.data(), packet.length, VCID, SDU_ID);
+	}
+
+	VirtualChannelAccumulator& accumulator = m_virtualChannels[vcidIndex].accumulator;
+	if (!accumulator.processIncomingPacket(packet, GVCID, PVN, SDU_ID, serviceType)) {
+		std::cerr << "[ERROR] USLP: VC " << static_cast<int>(VCID) << " accumulator is full, packet dropped\n";
+		return false;
+	}
+	return true;
+}
+
+bool USLP::VCPRequest(
+        const uint8_t* packet,
+        size_t length,
+        uint32_t GVCID,
+        uint8_t PVN,
+        uint32_t SDU_ID,
+        ServiceType serviceType) {
+	uint8_t VCID = static_cast<uint8_t>(VC_BITMASK & GVCID);
+	int8_t vcidIndex = GetChannelByVCID(VCID, m_vcidToIndex);
+
+	if (packet == nullptr || length == 0 || length > MAX_MESSAGE_LENGTH) {
+		std::cerr << "[ERROR] USLP: packet of " << length << " octets rejected\n";
+		return false;
+	}
+	if (vcidIndex >= 0 && VCID != IDLE_VCID &&
+		managedParams.virtualChannelConfigs[vcidIndex].frameType == USLPConfig::FrameType::VARIABLE) {
+		if (!IsValidPVN(PVN)) {
+			return false;
+		}
+		return SendPacketInOwnFrame(packet, length, VCID, SDU_ID);
+	}
+
+	// Fixed-length VCs keep the original path
+	BitBuffer<MAX_MESSAGE_LENGTH> copy(packet, length);
+	return VCPRequest(copy, GVCID, PVN, SDU_ID, serviceType);
+}
+
+bool USLP::SendPacketInOwnFrame(const uint8_t* packet, size_t length, uint8_t VCID, uint32_t sduId) {
+	int8_t vcidIndex = GetChannelByVCID(VCID, m_vcidToIndex);
+	if (vcidIndex < 0) {
+		return false;
+	}
+
+	// Primary header (with a 1-octet VC frame count), insert zone, 1-octet TFDF header, FECF
+	size_t overhead = PRIMARY_HEADER_LENGTH + SHORT_DATA_FIELD_HEADER_LENGTH;
+	if (managedParams.physical.insertZonePresent) {
+		overhead += managedParams.physical.insertZoneLength;
+	}
+	if (managedParams.physical.FECFPresent) {
+		overhead += managedParams.physical.isCRC32 ? CRC32_DATA_LENGTH : CRC16_DATA_LENGTH;
+	}
+	if (length > MAX_DATA_ZONE_LENGTH || length + overhead > managedParams.physical.transferFrameLength) {
+		std::cerr << "[ERROR] USLP: a " << length << " octet packet does not fit in one frame of at most "
+		          << managedParams.physical.transferFrameLength << " octets\n";
+		return false;
+	}
+
+	TFDataField tfdf;
+	tfdf.header.TFDZConstructionRules = NO_SEGMENT_CONSTRUCTION_RULE;
+	tfdf.header.USLPProtocolIdentifier = DEFAULT_UPID;
+	tfdf.header.firstHeaderLastValidOctetPointer = 0; // Not sent with rule 0b111
+	tfdf.TFDZ = BitBuffer<MAX_DATA_ZONE_LENGTH>(packet, length);
+
+	std::lock_guard<std::mutex> txLock(m_variableTxMtx);
+	TransferFrame tf = VCGeneration(tfdf, VCID);
+	tf.TFPH.TFLength = static_cast<uint16_t>(length + overhead - 1);
+	tf.associatedSduIds = {sduId};
+	m_virtualChannels[vcidIndex].incrementFrameCount();
+
+	std::lock_guard<std::mutex> lock(m_multiplexerMtx);
+	m_frameMultiplexerQueue.push(std::move(tf));
+	return true;
 }
 
 // Thread for multiplexing VCs
@@ -190,10 +263,10 @@ void USLP::VCMultiplexer() {
 	while (m_running) {
 		TransferFrame frameToProcess;
         
-		//log("popping");
-		std::unique_lock<std::mutex> lock(m_multiplexerMtx);
+		// The queue has its own lock and condition variable. Holding m_multiplexerMtx across
+		// this timed wait starved every thread that pushes a frame (they take the same mutex),
+		// for seconds at a time, because the loop re-locks it at once.
 		bool receivedRealFrame = m_frameMultiplexerQueue.pop_with_timeout(frameToProcess, TICK_RATE);
-		lock.unlock();
         //log("popped");
 		// This will block safely without burning CPU cycles until
         // PrepareTransferFrame notifies the condition variable.
@@ -229,8 +302,9 @@ void USLP::VCPacketThread() {
 
 		// Potential issue with current system where if a virtual channel receives a constant
 		// stream, others will never be processed
-		for (size_t vc = 0; vc < m_virtualChannels.size() - 1; vc++) {
-			int8_t vcidIndex = GetChannelByVCID(vc, m_vcidToIndex);
+		// Loop over the configured channels by index. The OID channel is in the last slot.
+		for (size_t vcidIndex = 0; vcidIndex < m_virtualChannels.size() - 1; vcidIndex++) {
+			uint8_t vc = managedParams.virtualChannelConfigs[vcidIndex].VCID;
 			VirtualChannelAccumulator& acc = m_virtualChannels[vcidIndex].accumulator;
 
 			std::unique_lock<std::mutex> lock(acc.m_bufferMtx);
@@ -445,9 +519,12 @@ void USLP::AllFramesGenerationFunction(TransferFrame& tf) {
         tf.FECF.FECFData.length = fecfSize;
     }
 
-    // 5. Store the fully accurate, synchronized frame in our history log
-    m_finishedTransferFrames[m_finishedTransferFramesIdx] = TFAllFormats{tf, serializedBytes};
-    m_finishedTransferFramesIdx++;
+    // 5. Store the fully accurate, synchronized frame in our history log. The log keeps
+    // the first maxFinishedTransferFrames frames; writing past it overran the array.
+    if (m_finishedTransferFramesIdx < maxFinishedTransferFrames) {
+        m_finishedTransferFrames[m_finishedTransferFramesIdx] = TFAllFormats{tf, serializedBytes};
+        m_finishedTransferFramesIdx++;
+    }
 
 	cout << "Length of serialized bytes: " << serializedBytes.length << endl;
 	
@@ -455,10 +532,24 @@ void USLP::AllFramesGenerationFunction(TransferFrame& tf) {
 	cout << "Length of physical bytes: " << physicalFrameBuffer.length << endl;
 
     // 6. Send out over our ports and queues
-    WriteBytes(physicalFrameBuffer);
-    WriteBits(physicalFrameBuffer, CCS_SL::SHRLength());
-    SendToGNURadio(physicalFrameBuffer);
-    m_receptionQueue.push(serializedBytes);
+    if (managedParams.runtime.writeDebugFiles) {
+        WriteBytes(physicalFrameBuffer);
+        WriteBits(physicalFrameBuffer, CCS_SL::SHRLength());
+    }
+    if (managedParams.runtime.sendToGnuRadio) {
+        SendToGNURadio(physicalFrameBuffer);
+    }
+    if (managedParams.runtime.internalLoopback) {
+        m_receptionQueue.push(serializedBytes);
+    }
+    FrameSink frameSink;
+    {
+        std::lock_guard<std::mutex> sinkLock(m_sinkMtx);
+        frameSink = m_frameSink;
+    }
+    if (frameSink) {
+        frameSink(serializedBytes.data.data(), serializedBytes.length);
+    }
 
 	if (m_vcpNotifyCallback) {
         uint32_t gvcid = static_cast<uint32_t>(tf.TFPH.VCID);
@@ -498,6 +589,19 @@ void USLP::CompletedPacketsWriterThread() {
                 } else {
                     vcid = IDLE_VCID; // VCID 63 (OID / Idle Channel)
                 }
+
+                PacketSink packetSink;
+                {
+                    std::lock_guard<std::mutex> sinkLock(m_sinkMtx);
+                    packetSink = m_packetSink;
+                }
+                if (packetSink) {
+                    packetSink(vcid, completedPacket.data.data(), completedPacket.length);
+                    continue;
+                }
+                if (!managedParams.runtime.writeDebugFiles) {
+                    continue;
+                }
                 
                 // Open the file in append mode
                 std::ofstream out("PacketOutput.txt", std::ios::app);
@@ -528,116 +632,4 @@ void USLP::CompletedPacketsWriterThread() {
             std::this_thread::sleep_for(TICK_RATE);
         }
     }
-}
-
-int main(int argc, char* argv[]) {
-	std::cout << "started running\n";
-	//RunPseudoRandomizerTest();
-	//return 0;
-	/*RunConvolutionalRoundTripTest();
-	return 0; // TEMPORARY: skip the USLP demo while testing the decoder
-
-	/*CCS_SLConfig m_config;
-	CCS_SL test(m_config);
-	std::vector<uint8_t> bits = {0b10001010, 0b01101110};
-	test.EncodeAndTransmit(bits.data(), 1);
-
-	for (int i = 0; i < bits.size(); i++) {
-		cout << std::bitset<8>(bits[i]) << endl;
-	}*/
-
-	ClearFile();
-	// 2. Initialize your complete USLP Configuration
-	USLPConfig managedParams {
-		// Physical Channel Configuration
-		USLPConfig::PhysicalChannel {
-			.physicalChannelName = "BROWN_SAT_LINK_1",
-			.frameType = USLPConfig::FrameType::FIXED,
-			.transferFrameLength = 512,
-			.TFVN = 0b1100,
-			.MCMultiplexingScheme = 0,
-			.insertZonePresent = false,
-			.insertZoneLength = 0,
-			.FECFPresent = true,
-			.maxTFPerDataUnit = 1,
-			.maxRepetitions = 1,
-			.isCRC32 = true
-		},
-		
-		// Master Channel Configuration
-		USLPConfig::MasterChannel {
-			.frameType = USLPConfig::FrameType::FIXED,
-			.SCID = 42,
-			.VCIDs = {0, 1, 2}, // The active channels we are multiplexing
-			.VCMultiplexingScheme = 0
-		},
-
-		// --- YOUR VIRTUAL CHANNELS ARRAY INITIALIZATION ---
-		std::array<USLPConfig::VirtualChannelConfig, NUM_ACTIVE_CHANNELS>{
-			// Index 1: CFDP File Transmission Channel (Bulky Data)
-			USLPConfig::VirtualChannelConfig {
-				.frameType = USLPConfig::FrameType::FIXED,
-				.VCID = 1,
-				.seqControlCountLength = 4,
-				.expeditedCountLength = 1,
-				.SDUType = USLPConfig::SDUType::CCSDS_PACKET,
-				.TFDFCompletionTimeoutMs = 100 // Higher timeout tolerated for big frames
-			},
-			// Index 0: High-Priority Real-Time Telemetry / Commands
-			USLPConfig::VirtualChannelConfig {
-				.frameType = USLPConfig::FrameType::FIXED,
-				.VCID = 0,
-				.seqControlCountLength = 4,   // 4-byte frame counter width
-				.expeditedCountLength = 1,
-				.SDUType = USLPConfig::SDUType::CCSDS_PACKET,
-				.TFDFCompletionTimeoutMs = 20, // Low latency flush
-			},
-			// Index 2: Secondary Payload / Science Instrument Logs
-			USLPConfig::VirtualChannelConfig {
-				.frameType = USLPConfig::FrameType::FIXED,
-				.VCID = 2,
-				.seqControlCountLength = 2,    // 2-byte truncated width to save space
-				.expeditedCountLength = 1,
-				.SDUType = USLPConfig::SDUType::CCSDS_PACKET,
-				.TFDFCompletionTimeoutMs = 500
-			},
-			// Index 3: OID
-			USLPConfig::VirtualChannelConfig {
-				.frameType = USLPConfig::FrameType::FIXED,
-				.VCID = 63,
-				.seqControlCountLength = 2,    // 2-byte truncated width to save space
-				.expeditedCountLength = 1,
-				.SDUType = USLPConfig::SDUType::CCSDS_PACKET,
-				.TFDFCompletionTimeoutMs = 500,
-				.interFrameDelayMs = 100
-			}
-		},
-
-		// MAP Channels Vector
-		std::vector<USLPConfig::MAPChannel>{},
-
-		// Packet Transfer Configurations
-		USLPConfig::PacketTransfer {
-			.validPVNs = {0b000}, // Only accept standard Space Packets (Version 1)
-			.maxPacketLength = 4096,
-			.deliverIncompletePackets = false
-		}
-	};
-
-	CCS_SLConfig ccs_slConfig;
-	USLP uslp(managedParams, ccs_slConfig);
-	PacketTransmissionTracker txTracker;
-
-	// 3. Register the callback to update the tracker upon actual physical transmission
-    uslp.RegisterVcpNotifyCallback([&txTracker](uint32_t gvcid, uint8_t pvn, uint32_t sduId, ServiceType srvType, USLP::NotificationType notifyType) {
-        if (notifyType == USLP::TRANSMITTED_SUCCESSFULLY) {
-            // Signal the tracker that the packet has cleared AllFramesGenerationFunction
-            txTracker.markAsTransmitted(sduId);
-        }
-    });
-
-	//RunUslpTemporalStandardsTest();
-	RunVCPRequestMultiplexingTest(uslp, txTracker);
-
-	return 0;
 }

@@ -1,9 +1,8 @@
-#include "binary_reader.h"
-#include "binary_writer.h"
 #include "space_packet.h"
 
 #include <cstdint>
 #include <iostream>
+#include <stdexcept>
 #include <vector>
 
 bool check(bool condition, const char *message) {
@@ -59,13 +58,20 @@ bool test_space_packet_roundtrip() {
   packet.primary_header.application_process_id = 0x2A;
   packet.primary_header.sequence_flag = 2;
   packet.primary_header.packet_sequence = 0x1234;
-  packet.primary_header.packet_data_length = 2; // Three data bytes minus one.
+  packet.primary_header.packet_data_length = 0; // to_bytes computes it
   packet.secondary_header.emplace();
+  packet.secondary_header->timestamp = 0x01020304;
+  packet.secondary_header->boot_timestamp = 0x0A0B0C0D;
+  packet.secondary_header->callsign = {'b', 's', 'e', 'g', 'n', 'd'};
   packet.data = {0x01, 0x02, 0x03};
 
+  // Data length = 14 octets of PVDX secondary header + 3 data octets - 1
   const auto bytes = packet.to_bytes();
   bool ok = check(bytes == std::vector<uint8_t>{0x28, 0x2A, 0x92, 0x34, 0x00,
-                                                0x02, 0x01, 0x02, 0x03},
+                                                0x10, 0x01, 0x02, 0x03, 0x04,
+                                                0x0A, 0x0B, 0x0C, 0x0D, 'b',
+                                                's',  'e',  'g',  'n',  'd',
+                                                0x01, 0x02, 0x03},
                   "Incorrect serialized packet bytes");
   const SpacePacket parsed(bytes);
   const auto &header = parsed.primary_header;
@@ -89,7 +95,48 @@ bool test_space_packet_roundtrip() {
               "Roundtrip changed packet data length");
   ok &= check(parsed.secondary_header.has_value(),
               "Roundtrip lost secondary header");
+  ok &= check(parsed.secondary_header->timestamp == 0x01020304 &&
+                  parsed.secondary_header->boot_timestamp == 0x0A0B0C0D &&
+                  parsed.secondary_header->callsign ==
+                      packet.secondary_header->callsign,
+              "Roundtrip changed secondary header");
   ok &= check(parsed.data == packet.data, "Roundtrip changed packet data");
+  return ok;
+}
+
+bool test_rejects_bad_lengths() {
+  bool ok = true;
+  // Secondary header flag set, but the data length only covers 2 octets
+  const std::vector<uint8_t> short_field{0x18, 0x02, 0xC0, 0x00, 0x00, 0x01,
+                                         0xAA, 0xBB};
+  bool threw = false;
+  try {
+    SpacePacket p(short_field);
+  } catch (const std::length_error &) {
+    threw = true;
+  }
+  ok &= check(threw, "Short secondary header was not rejected");
+
+  // Header says 4 data octets, only 2 are present
+  const std::vector<uint8_t> truncated{0x00, 0x02, 0xC0, 0x00, 0x00, 0x03,
+                                       0xAA, 0xBB};
+  threw = false;
+  try {
+    SpacePacket p(truncated);
+  } catch (const std::out_of_range &) {
+    threw = true;
+  }
+  ok &= check(threw, "Truncated packet was not rejected");
+
+  SpacePacket empty;
+  empty.primary_header = {};
+  threw = false;
+  try {
+    empty.to_bytes();
+  } catch (const std::length_error &) {
+    threw = true;
+  }
+  ok &= check(threw, "Empty data field was not rejected");
   return ok;
 }
 
@@ -97,6 +144,7 @@ int main() {
   bool ok = test_binary_io();
   ok &= test_parse_space_packet();
   ok &= test_space_packet_roundtrip();
+  ok &= test_rejects_bad_lengths();
   if (ok) {
     std::cout << "spp tests passed\n";
   }

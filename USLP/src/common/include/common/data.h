@@ -15,6 +15,8 @@
 #include <queue>
 #include <mutex>
 #include <set>
+#include <condition_variable>
+#include <chrono>
 
 // Transfer Frame Data Lengths in bytes
 #define ZERO									0
@@ -62,14 +64,17 @@ constexpr uint16_t MAX_MESSAGE_LENGTH = 		UINT16_MAX; 	// Maximum size of a mess
 constexpr uint8_t  VC_BITMASK = 				(1 << 6) - 1;	// For extracting the VC
 constexpr uint32_t MAX_ACCUMULATOR_LENGTH = 	UINT16_MAX; 	// Maximum size of the transfer frame creation queue
 constexpr uint16_t MAX_INCOMING_PACKETS =   	128; 			// Max upper layer packets that can wait to be wrapped
-constexpr uint8_t  VC_COUNT = 					3; 				// Total number of VCs (only considering uplink 1. bitmaps 2. commands)
+constexpr uint8_t  VC_COUNT = 				6; 				// Total number of VCs. PVDX uses VCs 0-5, see fsw/PVDXosV2/src/ccsds/radio_routing.h
 constexpr uint8_t  NUM_ACTIVE_CHANNELS = 		VC_COUNT + 1;	// VCs and the OID channel
 constexpr uint8_t  IDLE_VCID = 					63; 			// CCSDS standard
 constexpr uint16_t MAX_VC_COUNT = 				64; 			// 6 bit field in transfer frame so 2^6
-constexpr uint8_t  DEFAULT_UPID = 				0b00000; 		// Indicates CFDP packets
+constexpr uint8_t  DEFAULT_UPID = 				0b00000; 		// Space Packets (SANA USLP Protocol ID registry). PVDX carries CFDP PDUs inside them
 constexpr uint8_t  IDLE_UPID = 					0b11111; 		// Indicates Idle data
 constexpr uint8_t  IDLE_PATTERN = 				0x55;			// For OID frames
 constexpr uint8_t  DEFAULT_CONSTRUCTION_RULE = 	0; 				// For TFDF and user-supplied packets
+constexpr uint8_t  NO_SEGMENT_CONSTRUCTION_RULE = 0b111;			// Variable-length frame holding one whole packet, used by PVDX
+constexpr uint8_t  FIRST_POINTERLESS_CONSTRUCTION_RULE = 0b011;	// Rules from here up have a 1-octet TFDF header with no pointer
+constexpr uint8_t  SHORT_DATA_FIELD_HEADER_LENGTH = 1;			// TFDF header length for those rules
 constexpr uint8_t  IDLE_CONSTRUCTION_RULE = 	1; 				// For TFDF and idle data
 constexpr uint8_t  VC_FRAME_COUNT_LENGTH = 		1; 				// 1 byte of sequence number per frame
 constexpr uint16_t DEFAULT_FHP =				UINT16_MAX;		// Default First Header Pointer

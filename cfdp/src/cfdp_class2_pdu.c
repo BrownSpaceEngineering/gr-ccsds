@@ -20,14 +20,18 @@
  *
  * Data field layout:
  *   Byte 0: directive code = 0x05
- *   Byte 1: [7-4: condition_code][3: delivery_code][2-1: file_status]
- *           [0: spare]
+ *   Byte 1: [7-4: condition_code][3: spare][2: delivery_code][1-0: file_status]
+ *   Bytes 2-3: Filestore Response TLV, empty (01 00), as the flight sends it
+ *   Then, for an error condition: Fault Location TLV (06, length, entity ID)
  * ---------------------------------------------------------------------- */
 
 int cfdp2_encode_finished(const cfdp_finished_pdu_t *fin,
                           uint8_t *buf, size_t buf_len)
 {
-    if (buf_len < 2u) return CFDP_ERR_BUF_TOO_SMALL;
+    const bool fault = fin->condition_code != CFDP_COND_NO_ERROR &&
+                       fin->fault_entity_id_len >= 1u && fin->fault_entity_id_len <= 4u;
+    const size_t need = 4u + (fault ? 2u + fin->fault_entity_id_len : 0u);
+    if (buf_len < need) return CFDP_ERR_BUF_TOO_SMALL;
 
     buf[0] = CFDP_DIRECTIVE_FINISHED;
     buf[1] = (uint8_t)(
@@ -35,7 +39,17 @@ int cfdp2_encode_finished(const cfdp_finished_pdu_t *fin,
         (((uint8_t)fin->delivery_code  & 0x01u) << 2) |
         ( (uint8_t)fin->file_status    & 0x03u)
     );
-    return 2;
+    /* Empty Filestore Response TLV: the flight parser requires it */
+    buf[2] = CFDP_TLV_FILESTORE_RESPONSE;
+    buf[3] = 0;
+    if (fault) {
+        buf[4] = CFDP_TLV_ENTITY_ID;
+        buf[5] = fin->fault_entity_id_len;
+        for (uint8_t i = 0; i < fin->fault_entity_id_len; i++) {
+            buf[6 + i] = (uint8_t)(fin->fault_entity_id >> (8u * (fin->fault_entity_id_len - 1u - i)));
+        }
+    }
+    return (int)need;
 }
 
 int cfdp2_decode_finished(const uint8_t *buf, size_t buf_len,
@@ -55,8 +69,8 @@ int cfdp2_decode_finished(const uint8_t *buf, size_t buf_len,
  *
  * Data field layout:
  *   Byte 0: directive code = 0x06
- *   Byte 1: [7-4: acked_directive_code][3-2: directive_subtype][1-0: spare]
- *   Byte 2: [7-4: condition_code][3: spare][2-0: transaction_status]
+ *   Byte 1: [7-4: acked_directive_code][3-0: directive_subtype]
+ *   Byte 2: [7-4: condition_code][3-2: spare][1-0: transaction_status]
  *
  * The Blue Book specifies:
  *   directive_subtype = 0 when acknowledging EOF
@@ -71,11 +85,11 @@ int cfdp2_encode_ack(const cfdp_ack_pdu_t *ack,
     buf[0] = CFDP_DIRECTIVE_ACK;
     buf[1] = (uint8_t)(
         (((uint8_t)ack->acked_directive  & 0x0Fu) << 4) |
-        (((uint8_t)ack->directive_subtype & 0x03u) << 2)
+        ((uint8_t)ack->directive_subtype & 0x0Fu)
     );
     buf[2] = (uint8_t)(
         (((uint8_t)ack->condition_code     & 0x0Fu) << 4) |
-        ( (uint8_t)ack->transaction_status & 0x07u)
+        ( (uint8_t)ack->transaction_status & 0x03u)
     );
     return 3;
 }
@@ -87,9 +101,9 @@ int cfdp2_decode_ack(const uint8_t *buf, size_t buf_len,
     if (buf[0] != CFDP_DIRECTIVE_ACK) return CFDP_ERR_INVALID_PDU;
 
     ack->acked_directive   = (cfdp_directive_code_t)((buf[1] >> 4) & 0x0Fu);
-    ack->directive_subtype = (buf[1] >> 2) & 0x03u;
+    ack->directive_subtype = buf[1] & 0x0Fu;
     ack->condition_code    = (cfdp_condition_code_t)((buf[2] >> 4) & 0x0Fu);
-    ack->transaction_status= (cfdp_transaction_status_t)(buf[2] & 0x07u);
+    ack->transaction_status= (cfdp_transaction_status_t)(buf[2] & 0x03u);
     return 3;
 }
 

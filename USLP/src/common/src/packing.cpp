@@ -68,6 +68,13 @@ BitBuffer<DATA_FIELD_HEADER_LENGTH> USLPPacker::packDataFieldHeader(TFDFHeader t
 
 	int numBytes = DATA_FIELD_HEADER_LENGTH;
 
+    // Rules 0b011 and up have no First Header / Last Valid Octet pointer, so the header is
+    // only the rules and the UPID in one octet (USLP Blue Book 4.1.4.2)
+    if (tfdfh.TFDZConstructionRules >= FIRST_POINTERLESS_CONSTRUCTION_RULE) {
+        packed >>= 16;
+        numBytes = SHORT_DATA_FIELD_HEADER_LENGTH;
+    }
+
     BitBuffer<DATA_FIELD_HEADER_LENGTH> packedDataFieldHeader = USLPPacker::packInteger<DATA_FIELD_HEADER_LENGTH>(packed, numBytes);
     
     //std::cout << packed << std::endl;
@@ -226,9 +233,12 @@ TransferFrame USLPPacker::unpackTransferFrame(const BitBuffer<MAX_TRANSFER_FRAME
         tf.TFIZ.TFIZData.length = insertZoneLength;
     }
 
-    // 5. Calculate Boundary Offsets for the TFDF and Suffix Fields (OCF, FECF)
+    // 5. Calculate Boundary Offsets for the TFDF and Suffix Fields (OCF, FECF).
+    // The frame ends where its length field says (variable-length frames), or at the end
+    // of the buffer if that is shorter.
+    size_t frameLength = std::min<size_t>(static_cast<size_t>(tf.TFPH.TFLength) + 1, serializedBytes.length);
     size_t tfdfStart = primaryHeaderLength + insertZoneLength;
-    size_t tfdfEnd = serializedBytes.length;
+    size_t tfdfEnd = frameLength;
 
     // Subtract FECF (CRC) space from the back of the frame if present
     if (managedParams.physical.FECFPresent) {
@@ -245,22 +255,32 @@ TransferFrame USLPPacker::unpackTransferFrame(const BitBuffer<MAX_TRANSFER_FRAME
         }
     }
 
-    // 6. Unpack the TFDF Header (3 bytes starting at tfdfStart)
-    if (tfdfStart + 3 > tfdfEnd) {
+    // 6. Unpack the TFDF Header: 3 octets for rules 0b000-0b010, 1 octet (no pointer) above that
+    if (tfdfStart + 1 > tfdfEnd) {
+        std::cerr << "[ERROR] USLP Unpacker: Frame truncated during TFDF Header read.\n";
+        return tf;
+    }
+    uint8_t rules = serializedBytes.data[tfdfStart] >> 5;
+    size_t tfdfHeaderLength = (rules >= FIRST_POINTERLESS_CONSTRUCTION_RULE) ? SHORT_DATA_FIELD_HEADER_LENGTH : DATA_FIELD_HEADER_LENGTH;
+    if (tfdfStart + tfdfHeaderLength > tfdfEnd) {
         std::cerr << "[ERROR] USLP Unpacker: Frame truncated during TFDF Header read.\n";
         return tf;
     }
 
-    uint32_t tfdfHeaderVal = (static_cast<uint32_t>(serializedBytes.data[tfdfStart]) << 16) |
-                             (static_cast<uint32_t>(serializedBytes.data[tfdfStart + 1]) << 8) |
-                             (static_cast<uint32_t>(serializedBytes.data[tfdfStart + 2]));
+    uint32_t tfdfHeaderVal = static_cast<uint32_t>(serializedBytes.data[tfdfStart]) << 16;
+    if (tfdfHeaderLength == DATA_FIELD_HEADER_LENGTH) {
+        tfdfHeaderVal |= (static_cast<uint32_t>(serializedBytes.data[tfdfStart + 1]) << 8) |
+                         (static_cast<uint32_t>(serializedBytes.data[tfdfStart + 2]));
+    } else {
+        tfdfHeaderVal |= DEFAULT_FHP; // No pointer in the frame
+    }
 
     tf.TFDF.header.TFDZConstructionRules = (tfdfHeaderVal >> TFDZ_CONSTRUCTION_RULES_POS) & 0x07;
     tf.TFDF.header.USLPProtocolIdentifier = (tfdfHeaderVal >> USLP_PROTOCOL_ID_POS) & 0x1F;
     tf.TFDF.header.firstHeaderLastValidOctetPointer = (tfdfHeaderVal >> FIRST_HEADER_LAST_VALID_OCTET_POS) & 0xFFFF;
 
     // 7. Unpack the TFDZ (Payload Data Zone)
-    size_t tfdzStart = tfdfStart + 3;
+    size_t tfdzStart = tfdfStart + tfdfHeaderLength;
     size_t tfdzEnd = tfdfEnd;
 
     if (tfdzStart > tfdzEnd) {
@@ -291,9 +311,9 @@ TransferFrame USLPPacker::unpackTransferFrame(const BitBuffer<MAX_TRANSFER_FRAME
     // 9. Unpack the FECF (if present)
     if (managedParams.physical.FECFPresent) {
         size_t fecfSize = managedParams.physical.isCRC32 ? 4 : 2;
-        size_t fecfStart = serializedBytes.length - fecfSize;
+        size_t fecfStart = frameLength - fecfSize;
         std::copy(serializedBytes.data.begin() + fecfStart,
-                  serializedBytes.data.begin() + serializedBytes.length,
+                  serializedBytes.data.begin() + frameLength,
                   tf.FECF.FECFData.data.begin());
         tf.FECF.FECFData.length = fecfSize;
     }

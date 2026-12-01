@@ -76,7 +76,7 @@ struct USLPConfig {
         uint8_t MAPMultiplexingScheme;             // USLP-136 (optional)
 
         uint16_t truncatedFrameLength;             // USLP-137 (I do not understand when the frame would be truncated)
-        SDUType SDUType = SDUType::CCSDS_PACKET;   // USLP-138 (Data field content, which can carry our desired messages or other services)
+        USLPConfig::SDUType SDUType = USLPConfig::SDUType::CCSDS_PACKET;   // USLP-138 (Data field content, which can carry our desired messages or other services)
 
         bool OCFAllowed;                           // USLP-139 (variable-length TF)
         bool OCFRequired;                          // USLP-140 (fixed-length TF)
@@ -90,7 +90,7 @@ struct USLPConfig {
 
     struct MAPChannel {
         uint8_t MAPID;                             // USLP-145
-        SDUType SDUType;                           // USLP-146
+        USLPConfig::SDUType SDUType;                           // USLP-146
         uint32_t UPID;                             // USLP-147
     };
 
@@ -105,6 +105,15 @@ struct USLPConfig {
     std::array<VirtualChannelConfig, NUM_ACTIVE_CHANNELS> virtualChannelConfigs;
     std::vector<MAPChannel> mapChannels;
     PacketTransfer packet;
+
+    // Not part of the USLP managed parameters: how this program uses the stack.
+    // The defaults keep the original standalone demo behavior.
+    struct Runtime {
+        bool internalLoopback = true;  // Feed every sent frame back into this instance's own receive path
+        bool sendToGnuRadio = true;    // Send every frame to the GNU Radio UDP port (localhost:5000)
+        bool writeDebugFiles = true;   // Write TestOutput.txt, BitOutput.txt and PacketOutput.txt
+    };
+    Runtime runtime;
 };
 
 // Struct used to store the context of a specific packet being processed

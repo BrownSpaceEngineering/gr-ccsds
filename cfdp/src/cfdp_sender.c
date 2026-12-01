@@ -171,8 +171,9 @@ cfdp_status_t cfdp_sender_step(cfdp_sender_t *s)
         }
 
         /* Accumulate checksum before building PDU */
-        s->checksum = cfdp_checksum_modular(s->checksum,
-                                            file_buf, (size_t)nread);
+        /* Offset-aware: segments need not be a multiple of 4 octets */
+        s->checksum = cfdp_checksum_modular_at(s->checksum, s->bytes_sent,
+                                               file_buf, (size_t)nread);
 
         cfdp_file_data_pdu_t fd_pdu = {
             .offset   = s->bytes_sent,
