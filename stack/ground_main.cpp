@@ -2,11 +2,17 @@
 //
 //   CFDP (../cfdp) -> SPP (../spp) -> USLP (../USLP) -> phy burst -> UDP -> pvdx_trx.py -> HackRF
 //
-// Steps:
+// --mode full (default):
 //   1. Open the link with PUSP (SYN, SYN_ACK, SRT).
 //   2. Uplink one command file with CFDP Class 2 on VC 4: SET_UNIX_TIME, an optional
 //      UPDATE_DISPLAY, and SEND_PHOTO if --photos is above 0.
 //   3. If photos were asked for, receive each downlinked file into the output directory.
+//
+// --mode downlink: receive only, never transmit. Waits for the telemetry beacon the satellite
+//   sends while no link is open (10 s of frames about once a minute, VC 2, APID 0x04).
+//
+// --mode uplink: transmit only. Sends a PUSP SYN once a second and does not need a reply.
+//   The satellite's RTT log shows the result: "Radio: SYN for a UHF pass".
 //
 // Start the flowgraph first: python3 ../USLP/GNURadioFiles/pvdx_trx.py
 
@@ -43,7 +49,43 @@ void usage() {
                  "  --photos N            add SEND_PHOTO N and receive N files (default 1, 0 for none)\n"
                  "  --seq N               CFDP transaction sequence number (default: Unix time)\n"
                  "  --timeout S           seconds to wait for each transfer (default 600)\n"
+                 "  --mode MODE           full (default), downlink (receive only) or uplink (transmit only)\n"
+                 "  --listen S            downlink: seconds to wait for a beacon (default 150)\n"
+                 "  --count N             uplink: SYN bursts to send, one a second (default 20)\n"
                  "  --verbose             echo the event log to stderr\n");
+}
+
+// Receive only: passes once a telemetry beacon decodes (frame, FECF, SPP checks all good)
+int runDownlink(Endpoint& ground, int listenS) {
+    std::fprintf(stderr, "[ground] downlink only: listening up to %d s for a satellite beacon, not transmitting\n",
+                 listenS);
+    for (int i = 0; i < listenS * 10 && ground.stats().telemetryIn == 0; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (ground.stats().telemetryIn == 0) {
+        std::fprintf(stderr, "[ground] no beacon in %d s. Beacons only go out while the satellite has no link\n",
+                     listenS);
+        return 1;
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(2)); // Count a few more frames of the burst
+    std::fprintf(stderr, "[ground] beacon received (%u frames so far, see ground.log for their size and time)\n",
+                 ground.stats().telemetryIn);
+    return 0;
+}
+
+// Transmit only: sends SYN bursts. The satellite's log decides whether they arrived.
+int runUplink(Endpoint& ground, int count) {
+    std::fprintf(stderr, "[ground] uplink only: sending %d SYN bursts, one a second\n", count);
+    for (int i = 0; i < count; i++) {
+        ground.sendDirective(PUSP_SYN);
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    std::fprintf(stderr,
+                 "[ground] done. In the satellite RTT log, look for \"Radio: SYN for a UHF pass\" and \"Radio: SYN in "
+                 "SYN_RECV, the ground restarted the link\". %u PUSP replies were heard here (not needed for this "
+                 "test)\n",
+                 ground.stats().puspIn);
+    return 0;
 }
 
 bool waitForLink(Endpoint& ground, int attempts) {
@@ -70,6 +112,9 @@ int main(int argc, char** argv) {
     int photos = 1;
     uint32_t seq = static_cast<uint32_t>(std::time(nullptr));
     int timeoutS = 600;
+    std::string mode = "full";
+    int listenS = 150;
+    int count = 20;
     bool verbose = false;
 
     for (int i = 1; i < argc; i++) {
@@ -91,11 +136,18 @@ int main(int argc, char** argv) {
         else if (a == "--photos") photos = std::stoi(next());
         else if (a == "--seq") seq = static_cast<uint32_t>(std::stoul(next()));
         else if (a == "--timeout") timeoutS = std::stoi(next());
+        else if (a == "--mode") mode = next();
+        else if (a == "--listen") listenS = std::stoi(next());
+        else if (a == "--count") count = std::stoi(next());
         else if (a == "--verbose") verbose = true;
         else {
             usage();
             return 2;
         }
+    }
+    if (mode != "full" && mode != "downlink" && mode != "uplink") {
+        usage();
+        return 2;
     }
 
     std::filesystem::create_directories(outDir);
@@ -115,12 +167,16 @@ int main(int argc, char** argv) {
     ground.start();
 
     int rc = 0;
-    if (!waitForLink(ground, 3)) {
+    if (mode == "downlink") {
+        rc = runDownlink(ground, listenS);
+    } else if (mode == "uplink") {
+        rc = runUplink(ground, count);
+    } else if (!waitForLink(ground, 3)) {
         std::fprintf(stderr, "[ground] the satellite did not answer SYN. Check the flowgraph and the frequency.\n");
         rc = 1;
     }
 
-    if (rc == 0) {
+    if (rc == 0 && mode == "full") {
         UplinkFile file;
         file.timestamp = static_cast<uint32_t>(std::time(nullptr));
         file.commands.push_back(UplinkCommand::setUnixTime(file.timestamp));
@@ -187,9 +243,9 @@ int main(int argc, char** argv) {
     auto c = ground.pusp().counters();
     std::fprintf(stderr,
                  "[ground] radio: %u bursts sent, %u refused, %u captures, %u undecodable; frames in %u (%u rejected); "
-                 "CFDP PDUs out %u, in %u; PUSP turns taken %u, link drops %u\n",
+                 "beacons %u, PUSP in %u; CFDP PDUs out %u, in %u; PUSP turns taken %u, link drops %u\n",
                  r.burstsSent, r.framesRefused, r.captures, r.decodeFailures, s.framesIn, s.framesRejected,
-                 s.cfdpPdusOut, s.cfdpPdusIn, c.turnsTaken, c.linkDrops);
+                 s.telemetryIn, s.puspIn, s.cfdpPdusOut, s.cfdpPdusIn, c.turnsTaken, c.linkDrops);
 
     ground.stop();
     link.stop();

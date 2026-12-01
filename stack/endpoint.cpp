@@ -203,8 +203,23 @@ void Endpoint::onPacket(uint8_t vcid, const uint8_t* bytes, size_t length) {
     // PUSP only travels on the PUSP VC, and CFDP PDUs never do
     if (packet->apid == pvdx::APID_PUSP) {
         if (vcid == pvdx::VC_PUSP && packet->data.size() >= 2) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_stats.puspIn++;
+            }
             m_pusp->onDirective(packet->data[0], packet->data[1]);
         }
+        return;
+    }
+    if (packet->apid == pvdx::APID_TELEMETRY && vcid == pvdx::VC_TELEMETRY) {
+        // The beacon the satellite sends while no link is open (uhf_beacon_prepare). The
+        // downlink format is still "under construction", so only its size and time are logged.
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_stats.telemetryIn++;
+        }
+        Log::line(m_name, "telemetry beacon: " + std::to_string(packet->data.size()) + " octets, satellite time " +
+                              std::to_string(packet->timestamp));
         return;
     }
     if (packet->apid == pvdx::APID_CFDP) {

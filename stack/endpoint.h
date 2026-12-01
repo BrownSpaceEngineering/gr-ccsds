@@ -83,6 +83,9 @@ public:
     // Ends a running receiver early (its result becomes CFDP_ERR_TRANSPORT)
     void cancelReceive() { m_receiverPort.close(); }
 
+    // Sends one PUSP directive now, outside the PUSP state machine (uplink-only test)
+    void sendDirective(uint8_t directive) { sendPusp(directive, 0); }
+
     struct Result {
         bool done = false;
         cfdp_status_t status = CFDP_OK;
@@ -99,6 +102,8 @@ public:
         unsigned cfdpFileDataOut = 0;
         unsigned cfdpPdusIn = 0;
         unsigned naksIn = 0;
+        unsigned puspIn = 0;      // PUSP directives received
+        unsigned telemetryIn = 0; // Telemetry beacons received (VC 2, APID 0x04)
     };
     Stats stats() const;
 

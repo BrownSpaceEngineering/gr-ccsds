@@ -322,8 +322,12 @@ void flightToGround() {
         uint8_t vcid;
         std::vector<uint8_t> payload;
     };
+    // The telemetry beacon (uhf_beacon_prepare) on VC 2, APID 0x04. Its data is
+    // TELEMETRY_DOWNLINK_SIZE: a 512-octet packet less both SPP headers (telemetry.h)
+    std::vector<uint8_t> beacon(512 - pvdx::SPP_PRIMARY_HEADER_SIZE - pvdx::SPP_SECONDARY_HEADER_SIZE, 0x3C);
     std::vector<Case> cases = {{"image File Data", pvdx::APID_CFDP, pvdx::VC_IMAGE, cfdpPdu},
-                               {"PUSP SYN_ACK", pvdx::APID_PUSP, pvdx::VC_PUSP, {2, 0}}};
+                               {"PUSP SYN_ACK", pvdx::APID_PUSP, pvdx::VC_PUSP, {2, 0}},
+                               {"telemetry beacon", pvdx::APID_TELEMETRY, pvdx::VC_TELEMETRY, beacon}};
 
     for (auto& c : cases) {
         std::vector<uint8_t> packet(2048);
