@@ -12,6 +12,10 @@ UDP interface with gr-ccsds/stack (radio_udp.h):
 The radio receives until bursts arrive, transmits them as one batch, then goes
 back to receiving. --loopback runs the TX samples straight into the RX chain
 with no hardware, to test modulation and framing.
+
+Station ID: with --callsign, the radio sends the callsign in Morse code (CW, a
+keyed carrier on the same frequency) when it starts, at least every
+--id-interval seconds while it transmits, and when it stops (Ctrl-C).
 """
 
 import argparse
@@ -30,6 +34,42 @@ H = 0.5             # AT86RF215_MIDX_1
 # Last two preamble octets (0x55) + SFD 0x7209 sent LSB first (90 4E), see stack/phy.h.
 # 32 bits keep false syncs in random data rare at a 3-bit threshold.
 ACCESS_CODE = "0101010101010101" + format(0x90, "08b") + format(0x4E, "08b")
+
+
+MORSE = {
+    "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....", "I": "..",
+    "J": ".---", "K": "-.-", "L": ".-..", "M": "--", "N": "-.", "O": "---", "P": ".--.", "Q": "--.-", "R": ".-.",
+    "S": "...", "T": "-", "U": "..-", "V": "...-", "W": ".--", "X": "-..-", "Y": "-.--", "Z": "--..",
+    "0": "-----", "1": ".----", "2": "..---", "3": "...--", "4": "....-", "5": ".....", "6": "-....", "7": "--...",
+    "8": "---..", "9": "----.", "/": "-..-.",
+}
+
+
+def morse_keying(text):
+    """On/off keying in dot units: dot 1 on, dash 3 on, 1 off inside a letter, 3 between letters, 7 between words."""
+    units = []
+    for w, word in enumerate(text.upper().split()):
+        if w:
+            units += [0] * 4  # 3 after the letter + 4 = 7 between words
+        for c, char in enumerate(word):
+            if c:
+                units += [0] * 2  # 1 after the element + 2 = 3 between letters
+            for e, element in enumerate(MORSE[char]):
+                if e:
+                    units.append(0)
+                units += [1] * (1 if element == "." else 3)
+    return units
+
+
+def cw_id(text, samp_rate, wpm):
+    """The callsign in Morse as complex samples: a carrier at the center frequency, keyed with 5 ms ramps
+    so the keying does not spread outside the channel. Starts and ends with 7 units of silence."""
+    unit = int(round(1.2 / wpm * samp_rate))  # PARIS timing: one dot lasts 1.2 / wpm seconds
+    keying = np.repeat(np.array([0] * 7 + morse_keying(text) + [0] * 7, dtype=np.float32), unit)
+    ramp = int(0.005 * samp_rate)
+    window = np.hanning(2 * ramp + 1).astype(np.float32)
+    envelope = np.convolve(keying, window / window.sum(), mode="same")
+    return (0.9 * envelope).astype(np.complex64)
 
 
 def sensitivity(samp_rate):
@@ -129,6 +169,24 @@ class Radio:
         self.args = args
         self.capture = SfdCapture(args.capture, args.stack_host, args.rx_port)
         self.rx_tb = None
+        self.last_id = None  # time.monotonic() of the last CW ID
+
+    def id_samples(self, force=False):
+        """CW ID samples if a callsign is set and an ID is due (or force), else no samples."""
+        if not self.args.callsign:
+            return np.zeros(0, np.complex64)
+        if not force and self.last_id is not None and time.monotonic() - self.last_id < self.args.id_interval:
+            return np.zeros(0, np.complex64)
+        self.last_id = time.monotonic()
+        return cw_id(self.args.callsign, self.args.samp_rate, self.args.cw_wpm)
+
+    def send_id(self):
+        """Sends only the CW ID, for the start and the end of a session."""
+        samples = self.id_samples(force=True)
+        if len(samples):
+            self.stop_rx()
+            self.transmit(samples)
+            print(f"pvdx_trx: sent CW ID {self.args.callsign}", flush=True)
 
     def start_rx(self):
         if self.args.loopback:
@@ -180,8 +238,10 @@ def main():
     p.add_argument("--samp-rate", type=float, default=2e6)
     p.add_argument("--device", default="", help='osmosdr device string, for example "hackrf=0"')
     p.add_argument("--ppm", type=float, default=0)
-    p.add_argument("--tx-gain", type=float, default=10)
-    p.add_argument("--tx-if-gain", type=float, default=20)
+    # Lowest TX power for open-air tests: HackRF RF amplifier off (0, not 14) and TX VGA at 0 of 0-47 dB.
+    # 2GFSK.grc used 10 (which turns the amplifier on) and 20.
+    p.add_argument("--tx-gain", type=float, default=0, help="HackRF TX amplifier: 0 off, 14 on")
+    p.add_argument("--tx-if-gain", type=float, default=0, help="HackRF TX VGA, 0-47 dB")
     p.add_argument("--tx-bb-gain", type=float, default=20)
     p.add_argument("--rx-gain", type=float, default=14)
     p.add_argument("--rx-if-gain", type=float, default=16)
@@ -193,16 +253,25 @@ def main():
     p.add_argument("--threshold", type=int, default=3, help="access code bit errors allowed")
     p.add_argument("--hang-ms", type=float, default=50, help="wait this long for more bursts before TX")
     p.add_argument("--loopback", action="store_true", help="no hardware: TX samples go into the RX chain")
+    p.add_argument("--callsign", default="", help="send this callsign in Morse at start, end and every --id-interval")
+    p.add_argument("--id-interval", type=float, default=540, help="seconds between CW IDs while transmitting")
+    p.add_argument("--cw-wpm", type=float, default=20, help="Morse speed, words per minute")
     p.add_argument("--snr-db", type=float, default=30, help="loopback noise")
     p.add_argument("--freq-offset", type=float, default=0, help="loopback frequency offset, Hz")
     args = p.parse_args()
+    bad = [c for c in args.callsign.upper() if c not in MORSE and c != " "]
+    if bad:
+        p.error(f"--callsign: no Morse code for {''.join(bad)!r}")
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", args.tx_port))
     radio = Radio(args)
+    radio.send_id()
     radio.start_rx()
     print(f"pvdx_trx: {'loopback' if args.loopback else 'HackRF'} at {args.freq / 1e6:.3f} MHz, "
           f"bursts on UDP {args.tx_port}, captures to {args.stack_host}:{args.rx_port}", flush=True)
+    if not args.callsign and not args.loopback:
+        print("pvdx_trx: warning: no --callsign, so no CW station ID", flush=True)
     try:
         while True:
             sock.settimeout(None)
@@ -214,7 +283,8 @@ def main():
             except socket.timeout:
                 pass
             t0 = time.monotonic()
-            samples = radio.modulate(bursts)  # Before stopping RX: needs no radio
+            # Before stopping RX: needs no radio. A due ID goes after the bursts, in the same transmission
+            samples = np.concatenate([radio.modulate(bursts), radio.id_samples()])
             radio.stop_rx()
             radio.transmit(samples)
             radio.start_rx()
@@ -224,6 +294,7 @@ def main():
         pass
     finally:
         radio.stop_rx()
+        radio.send_id()
 
 
 if __name__ == "__main__":
