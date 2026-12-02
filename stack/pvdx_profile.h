@@ -74,7 +74,7 @@ constexpr size_t UPLINK_MAX_CFDP_PDU = UHF_UPLINK_RAW_LENGTH - USLP_PVDX_FRAME_O
 constexpr uint16_t GROUND_CFDP_SEGMENT_SIZE = static_cast<uint16_t>(UPLINK_MAX_CFDP_PDU - 16 - 4);
 
 // ---- PUSP timing: src/tasks/uhf_radio/uhf_radio_task.h ----
-constexpr unsigned PUSP_RETRY_MS = 1000;        // UHF_RETRY_MS
+constexpr unsigned PUSP_RETRY_MS = 2000;        // UHF_RETRY_MS is 1000. Longer here: pvdx_trx.py is deaf for ~0.6 s after each burst and the satellite waits UHF_TURNAROUND_MS (750) before replying
 constexpr unsigned PUSP_MAX_RETRIES = 5;        // UHF_MAX_RETRIES
 constexpr unsigned PUSP_LINK_TIMEOUT_MS = 30000; // UHF_LINK_TIMEOUT_MS
 constexpr unsigned PUSP_TX_WINDOW_MS = 10000;   // UHF_TX_WINDOW_MS, longest satellite turn

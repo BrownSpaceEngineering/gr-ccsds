@@ -29,7 +29,17 @@ tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 time.sleep(3)  # GNU Radio import time
 
 # Three bursts in one batch (an uplink turn), then one alone. 512 octets each, like an uplink.
-payloads = [os.urandom(512) for _ in range(4)]
+# Random, except for the 12 bits every randomized frame starts with: the access code includes them
+sys.path.insert(0, here)
+from pvdx_trx import HEADER_PREFIX  # noqa: E402
+
+def frame():
+    pl = bytearray(os.urandom(512))
+    head = int(HEADER_PREFIX, 2) << 4
+    pl[0], pl[1] = head >> 8, (head & 0xF0) | (pl[1] & 0x0F)
+    return bytes(pl)
+
+payloads = [frame() for _ in range(4)]
 for i, pl in enumerate(payloads):
     tx.sendto(PREAMBLE + SFD + pl, ("127.0.0.1", TX_PORT))
     if i == 2:
