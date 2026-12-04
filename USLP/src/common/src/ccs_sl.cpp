@@ -76,15 +76,17 @@ void CCS_SL::PseudoRandomize(uint8_t* data, size_t length) {
     }
 }
 
-//CCSDS r=1/2, k=4 Convolutional Encoder
+//802.15.4g r=1/2, k=4 Convolutional Encoder
 //based on IEEE Std 802.15.4g™-2012 from Atmel-42415-WIRELESS-AT86RF215
+//non recursive (FSKC2.FECS)
+//non interleaved (FSKC2.FECIE)
 
 std::vector<uint8_t> CCS_SL::FourEncode(const uint8_t* data, size_t length) {
+    fourconvState = 0; //reset per packet
     std::vector<uint8_t> encoded(length * 2);
-    std::vector<uint8_t> g1 {3, 1, 0};
+    std::vector<uint8_t> g1 {1, 0};
     std::vector<uint8_t> g2 {2, 1, 0};
     size_t outIdx = 0;
-
     for (size_t i = 0; i < length; ++i) {
         uint16_t packed16 = 0;
         for (int bit = 7; bit >= 0; --bit) {
@@ -92,13 +94,16 @@ std::vector<uint8_t> CCS_SL::FourEncode(const uint8_t* data, size_t length) {
             uint8_t c1 = inputBit;
             uint8_t c2 = inputBit;
 
-            for (int i = 0; i < 3; i++) {
-                c1 ^= ((convState >> g1[i]) & 1);
-                c2 ^= ((convState >> g2[i]) & 1);
+            for (size_t j = 0; j < g1.size(); j++) {
+                c1 ^= ((fourconvState >> g1[j]) & 1);
             }
-
+            for (size_t j = 0; j < g2.size(); j++) {
+                c2 ^= ((fourconvState >> g2[j]) & 1);
+            }
+        
+            c1 ^= 1; // invert c1
             c2 ^= 1; // invert c2
-            convState = ((convState >> 1) & 0x07) | (inputBit << 3); // Push new bit into state
+            fourconvState = ((fourconvState >> 1) & 0x07) | (inputBit << 2); // Push new bit into state
             packed16 = (packed16 << 2) | (c1 << 1) | c2; // Interleave the symbols sequentially: g1 followed by g2
         }
 
@@ -107,6 +112,11 @@ std::vector<uint8_t> CCS_SL::FourEncode(const uint8_t* data, size_t length) {
         encoded[outIdx + 1] = static_cast<uint8_t>(packed16 & 0xFF);
         outIdx += 2;
     }
+    
+    //resets the encoder state to 0 (lookup table based on state)
+    static constexpr uint8_t FOUR_TAIL_CODED[8] = {0xFC, 0x3C, 0x0C, 0xCC, 0x80, 0x40, 0x70, 0xB0};
+    encoded.push_back(FOUR_TAIL_CODED[fourconvState]);
+    fourconvState = 0;
 
     return encoded;
 }

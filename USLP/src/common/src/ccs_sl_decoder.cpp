@@ -124,6 +124,11 @@ void CCS_SL::AddCompareSelect(uint8_t symbolPair) {
     m_decodeSteps++;
 }
 
+
+
+
+
+
 // Standard CCSDS Additive Scrambler (x^17 + x^14 + 1)
 /*void CCS_SL::UndoPseudoRandomize(uint8_t* data, size_t length) {
     uint32_t state = 0b11000111000111000; 

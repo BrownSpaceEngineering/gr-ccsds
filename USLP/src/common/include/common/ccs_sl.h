@@ -54,15 +54,24 @@ public:
     std::vector<uint8_t> FourEncode(const uint8_t* data, size_t length);
     void PseudoRandomize(uint8_t* data, size_t length);
     std::vector<uint8_t> Decode(const uint8_t* coded, size_t length);
+    std::vector<uint8_t> fourDecode(const uint8_t* coded, size_t length);
     std::vector<uint8_t> FlushDecoder();
     void UndoPseudoRandomize(uint8_t* data, size_t length);
 
 private:
+
+    void fourAddCompareSelect(uint8_t rxSymbols);
+    void fourAppendBit(uint8_t bit, std::vector<uint8_t>& out);
+    void fourResetDecoder();
+
     void AddCompareSelect(uint8_t rxSymbols);
     void AppendBit(uint8_t bit, std::vector<uint8_t>& out);
     void ResetDecoder();
 
     static const uint8_t CONV_STATES = 64; // 2^(K-1), number of possible states for symbol
+
+    static uint8_t fourConvOutputs(uint8_t state, uint8_t inputBit); //setup for lookup table
+    static uint8_t fourPrevState(uint8_t state, uint64_t decisions);
 
     static uint8_t ConvOutputs(uint8_t state, uint8_t inputBit); //setup for lookup table
     static uint8_t PrevState(uint8_t state, uint64_t decisions);
@@ -94,4 +103,5 @@ private:
     
     // --- State variables for convolutional encoding ---
     uint8_t convState = 0; 
+    uint8_t fourconvState = 0; 
 };
