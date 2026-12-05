@@ -8,7 +8,13 @@ CCS_SL::CCS_SL(const CCS_SLConfig& config) : m_config(config) {
         m_expected[state][0] = ConvOutputs(state, 0);
         m_expected[state][1] = ConvOutputs(state, 1);
     }
+    for (uint8_t state = 0; state < fourCONV_STATES; ++state) { // Precompute the expected coded symbols for every trellis branch
+        fourm_expected[state][0] = fourConvOutputs(state, 0);
+        fourm_expected[state][1] = fourConvOutputs(state, 1);
+    }
 }
+
+
 
 // Coordinates the physical layer execution sequence over the caller's buffer in place
 size_t CCS_SL::ExecutePipeline(uint8_t* physicalData, size_t physicalLength, size_t capacity) {
