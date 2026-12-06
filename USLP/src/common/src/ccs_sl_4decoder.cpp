@@ -84,21 +84,25 @@ void CCS_SL::fourAddCompareSelect(uint8_t symbolPair) {
 }
 
 // Releases the bits still held in the traceback window, then resets the decoder
-std::vector<uint8_t> CCS_SL::fourFlushDecoder() {
+std::vector<uint8_t> CCS_SL::fourFlushDecoder(size_t dataLength) {
     std::vector<uint8_t> decoded;
-    size_t pendingBits = fourm_decodeSteps - fourm_bitsEmitted; // Always <= TRACEBACK_DEPTH
+    size_t tailEnd = dataLength * 8 + 3; //3 extra tail bits
+    size_t pendingBits = tailEnd - fourm_bitsEmitted;
+    if (tailEnd > fourm_decodeSteps || pendingBits > TRACEBACK_DEPTH) {
+        fourResetDecoder(); return {};  // Invalid state, reset and return empty
+    }
     std::array<uint8_t, TRACEBACK_DEPTH> bits{};
 
     // 1. Trace back from the best state over every undecided step
-    uint8_t state = fourm_bestState;
+    uint8_t state = 0;
     for (size_t j = 0; j < pendingBits; ++j) {
-        size_t step = fourm_decodeSteps - 1 - j;
+        size_t step = tailEnd - 1 - j;
         bits[pendingBits - 1 - j] = state >> 2;
         state = fourPrevState(state, fourm_survivors[step % TRACEBACK_DEPTH]);
     }
 
     // 2. Emit them oldest first
-    for (size_t j = 0; j < pendingBits; ++j) {
+    for (size_t j = 0; j + 3 < pendingBits; ++j) {
         fourAppendBit(bits[j], decoded);
     }
 

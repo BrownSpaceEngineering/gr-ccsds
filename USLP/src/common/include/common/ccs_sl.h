@@ -56,7 +56,7 @@ public:
     std::vector<uint8_t> Decode(const uint8_t* coded, size_t length);
     std::vector<uint8_t> fourDecode(const uint8_t* coded, size_t length);
     std::vector<uint8_t> FlushDecoder();
-    std::vector<uint8_t> fourFlushDecoder();
+    std::vector<uint8_t> fourFlushDecoder(size_t dataLength);
     void UndoPseudoRandomize(uint8_t* data, size_t length);
 
 private:
