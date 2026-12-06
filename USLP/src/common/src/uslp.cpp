@@ -534,6 +534,8 @@ int main(int argc, char* argv[]) {
 	std::cout << "started running\n";
 	//RunPseudoRandomizerTest();
 	//return 0;
+	RunFourConvolutionalRoundTripTest();
+	return 0; // TEMPORARY: skip the USLP demo while testing the decoder
 	/*RunConvolutionalRoundTripTest();
 	return 0; // TEMPORARY: skip the USLP demo while testing the decoder
 
