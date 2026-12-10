@@ -1,9 +1,10 @@
 # PVDX ground stack: CFDP (../cfdp, C) + SPP (../spp) + USLP (../USLP) + PUSP, wired together.
 #
-#   make            build bin/pvdx_ground, bin/offline_runthrough, bin/test_flight_vectors
+#   make            build bin/pvdx_ground, bin/offline_runthrough, bin/test_flight_vectors, bin/sat_sim
 #   make test       run the flight-vector test and the offline runthrough (no RF hardware)
 #   make run        same as test
 #   make radio-test GNU Radio loopback of ../USLP/GNURadioFiles/pvdx_trx.py (no hardware)
+#   make cli-test   pvdx_ground's modes against bin/sat_sim, a simulated satellite on the UDP ports
 #   make SAN=1      build with AddressSanitizer and UBSan
 #   make clean
 #
@@ -51,9 +52,9 @@ FLIGHT_STUBS := test/flight_stubs
 FLIGHT_CFLAGS := -std=gnu11 -O0 -g -w -I$(FLIGHT_STUBS) -I$(FLIGHT)/ccsds -I$(FLIGHT)/tasks/cfdp -I$(FLIGHT) $(SANFLAGS)
 FLIGHT_OBJS := build/flight/spp.o build/flight/uslp.o build/flight/uplink_parse.o build/flight/cfdp_pdu_parse.o build/flight/flight_shim.o
 
-BINS := bin/pvdx_ground bin/offline_runthrough bin/test_flight_vectors
+BINS := bin/pvdx_ground bin/offline_runthrough bin/test_flight_vectors bin/sat_sim
 
-.PHONY: all test run radio-test clean libs FORCE
+.PHONY: all test run radio-test cli-test clean libs FORCE
 
 all: $(BINS)
 
@@ -73,6 +74,10 @@ build/%.o: %.cpp
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 bin/pvdx_ground: build/ground_main.o $(STACK_OBJS) $(CFDP_OBJS) $(LIBS)
+	@mkdir -p $(@D)
+	$(CXX) $^ $(LDFLAGS) -o $@
+
+bin/sat_sim: build/test/sat_sim.o $(STACK_OBJS) $(CFDP_OBJS) $(LIBS)
 	@mkdir -p $(@D)
 	$(CXX) $^ $(LDFLAGS) -o $@
 
@@ -122,6 +127,9 @@ run: test
 
 radio-test:
 	python3 $(USLP_DIR)/GNURadioFiles/test_pvdx_trx.py
+
+cli-test: bin/pvdx_ground bin/sat_sim
+	./test/test_ground_cli.sh
 
 clean:
 	rm -rf build bin

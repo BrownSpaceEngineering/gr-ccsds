@@ -86,14 +86,33 @@ public:
     // Sends one PUSP directive now, outside the PUSP state machine (uplink-only test)
     void sendDirective(uint8_t directive) { sendPusp(directive, 0); }
 
+    // Sends one telemetry beacon packet now (VC 2, APID 0x04), outside PUSP, as the satellite
+    // does while no link is open. For the simulated satellite.
+    bool sendTelemetry(const std::vector<uint8_t>& data);
+
     struct Result {
         bool done = false;
         cfdp_status_t status = CFDP_OK;
         std::string fileName; // Receiver: where the file was written
+        uint32_t fileSize = 0;
+        // Sender: what the peer's Finished PDU said. A Finished with delivery INCOMPLETE still
+        // ends the transaction with CFDP_OK, so check finishedDelivery for whether the file arrived.
+        bool finishedReceived = false;
+        cfdp_condition_code_t finishedCondition = CFDP_COND_NO_ERROR;
+        cfdp_delivery_code_t finishedDelivery = CFDP_DELIVERY_COMPLETE;
     };
     // Wait for the sender or receiver thread. Returns false on timeout.
     bool waitSender(std::chrono::milliseconds timeout, Result* out);
     bool waitReceiver(std::chrono::milliseconds timeout, Result* out);
+
+    // Called on the receive thread for every telemetry beacon packet (VC 2, APID 0x04), with the
+    // satellite time and boot time from its secondary header and its user data. Set before start().
+    using TelemetrySink =
+        std::function<void(uint32_t satelliteTime, uint32_t bootTime, const std::vector<uint8_t>& data)>;
+    void onTelemetry(TelemetrySink sink) { m_telemetrySink = std::move(sink); }
+
+    // CFDP PDUs queued that haven't gone out yet (they wait for this side's PUSP turn)
+    size_t outboundPending() const;
 
     struct Stats {
         unsigned framesIn = 0;
@@ -138,6 +157,7 @@ private:
 
     std::function<void(const uint8_t*, size_t)> m_frameOut;
     std::string m_receiveDir = ".";
+    TelemetrySink m_telemetrySink;
 
     mutable std::mutex m_mutex; // Guards everything below
     std::deque<Outbound> m_outbound;

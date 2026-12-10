@@ -13,9 +13,12 @@ The radio receives until bursts arrive, transmits them as one batch, then goes
 back to receiving. --loopback runs the TX samples straight into the RX chain
 with no hardware, to test modulation and framing.
 
-Station ID: with --callsign, the radio sends the callsign in Morse code (CW, a
-keyed carrier on the same frequency) when it starts, at least every
---id-interval seconds while it transmits, and when it stops (Ctrl-C).
+Station ID: the radio sends --callsign (default AC1VL, the station's) in Morse
+code (CW, a keyed carrier on the same frequency) when it starts, at least every
+--id-interval seconds while it transmits, and when it stops (Ctrl-C). On the
+HackRF it also refuses any burst whose frame doesn't carry that callsign (the
+SPP secondary header's, stack/pvdx_profile.h), so another program sending to
+the burst port can't put a different callsign on the air.
 """
 
 import argparse
@@ -51,6 +54,30 @@ def randomized_header_prefix(tfvn=0b1100, scid=0x0001, nbits=12):
 HEADER_PREFIX = randomized_header_prefix()
 ACCESS_CODE = format(0x90, "08b") + format(0x4E, "08b") + HEADER_PREFIX
 
+STATION_CALLSIGN = "AC1VL"  # Every transmission identifies with it (stack/pvdx_profile.h has it space padded)
+SFD_OCTETS = bytes([0x90, 0x4E])
+
+
+def derandomize(data):
+    """Undoes the CCSDS x^17 + x^14 + 1 randomizer (stack/phy.h) over a whole frame, first bit first."""
+    state, out = 0b11000111000111000, bytearray()
+    for byte in data:
+        value = 0
+        for bit in range(7, -1, -1):
+            x0 = state & 1
+            value |= (((byte >> bit) & 1) ^ x0) << bit
+            state = (state >> 1) | ((x0 ^ ((state >> 14) & 1)) << 16)
+        out.append(value)
+    return bytes(out)
+
+
+def carries_callsign(burst, callsign):
+    """True if the frame after the burst's first SFD has `callsign` (6 octets, space padded) in it, as every packet
+    from the ground stack does in its SPP secondary header."""
+    sfd = burst.find(SFD_OCTETS)
+    field = callsign.upper().ljust(6)[:6].encode()
+    return sfd >= 0 and field in derandomize(burst[sfd + len(SFD_OCTETS):])
+
 
 MORSE = {
     "A": ".-", "B": "-...", "C": "-.-.", "D": "-..", "E": ".", "F": "..-.", "G": "--.", "H": "....", "I": "..",
@@ -80,11 +107,16 @@ def morse_keying(text):
 def cw_id(text, samp_rate, wpm):
     """The callsign in Morse as complex samples: a carrier at the center frequency, keyed with 5 ms ramps
     so the keying does not spread outside the channel. Starts and ends with 7 units of silence."""
-    unit = int(round(1.2 / wpm * samp_rate))  # PARIS timing: one dot lasts 1.2 / wpm seconds
+    # The envelope is shaped at ENV_RATE and interpolated up: convolving at the TX rate (millions of samples against a
+    # 5 ms window of tens of thousands of taps) takes hours
+    env_rate = 20e3
+    unit = int(round(1.2 / wpm * env_rate))  # PARIS timing: one dot lasts 1.2 / wpm seconds
     keying = np.repeat(np.array([0] * 7 + morse_keying(text) + [0] * 7, dtype=np.float32), unit)
-    ramp = int(0.005 * samp_rate)
+    ramp = int(0.005 * env_rate)
     window = np.hanning(2 * ramp + 1).astype(np.float32)
-    envelope = np.convolve(keying, window / window.sum(), mode="same")
+    shaped = np.convolve(keying, window / window.sum(), mode="same")
+    n = int(round(len(shaped) * samp_rate / env_rate))
+    envelope = np.interp(np.arange(n) * (env_rate / samp_rate), np.arange(len(shaped)), shaped)
     return (0.9 * envelope).astype(np.complex64)
 
 
@@ -205,10 +237,12 @@ class Radio:
         self.capture = SfdCapture(args.capture, args.stack_host, args.rx_port)
         self.rx_tb = None
         self.last_id = None  # time.monotonic() of the last CW ID
+        self.rx_periods = 0  # --rx-record files written
 
     def id_samples(self, force=False):
-        """CW ID samples if a callsign is set and an ID is due (or force), else no samples."""
-        if not self.args.callsign:
+        """CW ID samples if a callsign is set and an ID is due (or force), else no samples. None in loopback, which
+        never reaches the air."""
+        if not self.args.callsign or self.args.loopback:
             return np.zeros(0, np.complex64)
         if not force and self.last_id is not None and time.monotonic() - self.last_id < self.args.id_interval:
             return np.zeros(0, np.complex64)
@@ -227,7 +261,12 @@ class Radio:
         if self.args.loopback:
             return
         self.rx_tb = gr.top_block()
-        rx_chain(self.rx_tb, hackrf("rx", self.args), self.args.samp_rate, self.capture, self.args.threshold)
+        source = hackrf("rx", self.args)
+        rx_chain(self.rx_tb, source, self.args.samp_rate, self.capture, self.args.threshold)
+        if self.args.rx_record:  # Each RX period to its own file, named after when it started
+            path = f"{self.args.rx_record}_{self.rx_periods:04d}_{time.time():.3f}.c64"
+            self.rx_tb.connect(source, blocks.file_sink(gr.sizeof_gr_complex, path))
+            self.rx_periods += 1
         self.capture.first_after_start = True
         self.rx_tb.start()
         tlog("RX started")
@@ -295,7 +334,11 @@ def main():
     p.add_argument("--hang-ms", type=float, default=50, help="wait this long for more bursts before TX")
     p.add_argument("--timing", action="store_true", help="print wall-clock times of TX, RX restarts and SFDs")
     p.add_argument("--loopback", action="store_true", help="no hardware: TX samples go into the RX chain")
-    p.add_argument("--callsign", default="", help="send this callsign in Morse at start, end and every --id-interval")
+    p.add_argument("--rx-record", default="", metavar="PREFIX",
+                   help="debugging: save each RX period's samples (complex64, --samp-rate) to PREFIX_<n>_<unix time>.c64")
+    p.add_argument("--callsign", default=STATION_CALLSIGN,
+                   help="station callsign: sent in Morse at start, end and every --id-interval, and required in every "
+                        "burst's frame (default %(default)s)")
     p.add_argument("--id-interval", type=float, default=540, help="seconds between CW IDs while transmitting")
     p.add_argument("--cw-wpm", type=float, default=20, help="Morse speed, words per minute")
     p.add_argument("--snr-db", type=float, default=30, help="loopback noise")
@@ -308,6 +351,8 @@ def main():
     bad = [c for c in args.callsign.upper() if c not in MORSE and c != " "]
     if bad:
         p.error(f"--callsign: no Morse code for {''.join(bad)!r}")
+    if not args.callsign.strip() and not args.loopback:
+        p.error("--callsign can't be empty: every transmission must identify the station")
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", args.tx_port))
@@ -316,8 +361,7 @@ def main():
     radio.start_rx()
     print(f"pvdx_trx: {'loopback' if args.loopback else 'HackRF'} at {args.freq / 1e6:.3f} MHz, "
           f"bursts on UDP {args.tx_port}, captures to {args.stack_host}:{args.rx_port}", flush=True)
-    if not args.callsign and not args.loopback:
-        print("pvdx_trx: warning: no --callsign, so no CW station ID", flush=True)
+    print(f"pvdx_trx: station callsign {args.callsign.upper()}", flush=True)
     try:
         while True:
             sock.settimeout(None)
@@ -328,6 +372,14 @@ def main():
                     bursts.append(sock.recv(65536))
             except socket.timeout:
                 pass
+            if not args.loopback:  # Loopback never reaches the air, and its test bursts are random
+                refused = [b for b in bursts if not carries_callsign(b, args.callsign)]
+                if refused:
+                    print(f"pvdx_trx: refused {len(refused)} burst(s) without callsign {args.callsign.upper()} in "
+                          f"the frame; not transmitted", flush=True)
+                    bursts = [b for b in bursts if carries_callsign(b, args.callsign)]
+                if not bursts:
+                    continue
             t0 = time.monotonic()
             # Before stopping RX: needs no radio. A due ID goes after the bursts, in the same transmission
             samples = np.concatenate([radio.modulate(bursts), radio.id_samples()])

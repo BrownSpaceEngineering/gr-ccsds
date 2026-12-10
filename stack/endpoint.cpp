@@ -218,8 +218,18 @@ void Endpoint::onPacket(uint8_t vcid, const uint8_t* bytes, size_t length) {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_stats.telemetryIn++;
         }
+        static const char* digits = "0123456789abcdef";
+        std::string hex;
+        hex.reserve(packet->data.size() * 2);
+        for (uint8_t b : packet->data) {
+            hex += digits[b >> 4];
+            hex += digits[b & 0x0F];
+        }
         Log::line(m_name, "telemetry beacon: " + std::to_string(packet->data.size()) + " octets, satellite time " +
-                              std::to_string(packet->timestamp));
+                              std::to_string(packet->timestamp) + ", data " + hex);
+        if (m_telemetrySink) {
+            m_telemetrySink(packet->timestamp, packet->bootTimestamp, packet->data);
+        }
         return;
     }
     if (packet->apid == pvdx::APID_CFDP) {
@@ -305,6 +315,15 @@ bool Endpoint::sendNow(const std::vector<uint8_t>& packet, uint8_t vcid) {
                               ServiceType::EXPEDITED);
 }
 
+bool Endpoint::sendTelemetry(const std::vector<uint8_t>& data) {
+    try {
+        return sendNow(m_spp.wrap(pvdx::APID_TELEMETRY, data.data(), data.size()), pvdx::VC_TELEMETRY);
+    } catch (const std::exception& e) {
+        Log::line(m_name, std::string("could not send telemetry: ") + e.what());
+        return false;
+    }
+}
+
 void Endpoint::sendPusp(uint8_t directive, uint8_t notifs) {
     const uint8_t payload[2] = {directive, notifs};
     try {
@@ -367,7 +386,12 @@ void Endpoint::sendFile(const std::string& src, const std::string& dst, uint32_t
             rc = cfdp2_sender_run(&sender);
         }
         Log::line(m_name, std::string("CFDP send ended: ") + cfdp_status_str(rc) + ", state " +
-                              cfdp2_sender_state_str(sender.state));
+                              cfdp2_sender_state_str(sender.state) +
+                              (sender.finished_received
+                                   ? std::string(", peer Finished: delivery ") +
+                                         (sender.finished_delivery == CFDP_DELIVERY_COMPLETE ? "complete" : "INCOMPLETE") +
+                                         ", condition " + std::to_string(static_cast<int>(sender.finished_condition))
+                                   : std::string(", no Finished from the peer")));
         cfdp2_sender_destroy(&sender);
         m_senderPort.close();
         {
@@ -375,6 +399,10 @@ void Endpoint::sendFile(const std::string& src, const std::string& dst, uint32_t
             m_senderActive = false;
             m_senderResult.done = true;
             m_senderResult.status = rc;
+            m_senderResult.fileSize = sender.file_size;
+            m_senderResult.finishedReceived = sender.finished_received;
+            m_senderResult.finishedCondition = sender.finished_condition;
+            m_senderResult.finishedDelivery = sender.finished_delivery;
         }
         m_doneCv.notify_all();
     });
@@ -414,6 +442,17 @@ void Endpoint::receiveFile() {
                 rc = cfdp2_receiver_write_file(&receiver);
             }
         }
+        if (rc == CFDP_ERR_CHECKSUM && receiver.rx_buf.data != nullptr && receiver.expected_file_size > 0 &&
+            receiver.expected_file_size <= receiver.rx_buf.capacity) {
+            // Keep what arrived, to tell bit errors in the data from a checksum mismatch between the two sides
+            fileName = (std::filesystem::path(m_receiveDir) /
+                        ("checksum_failed_" + std::to_string(receiver.seq_num) + ".bin"))
+                           .string();
+            if (FILE* f = std::fopen(fileName.c_str(), "wb")) {
+                std::fwrite(receiver.rx_buf.data, 1, receiver.expected_file_size, f);
+                std::fclose(f);
+            }
+        }
         Log::line(m_name, std::string("CFDP receive ended: ") + cfdp_status_str(rc) + ", state " +
                               cfdp2_recv_state_str(receiver.state) + ", file " + fileName);
         cfdp2_receiver_destroy(&receiver);
@@ -426,6 +465,7 @@ void Endpoint::receiveFile() {
             m_receiverResult.done = true;
             m_receiverResult.status = rc;
             m_receiverResult.fileName = fileName;
+            m_receiverResult.fileSize = receiver.expected_file_size;
         }
         m_doneCv.notify_all();
     });
@@ -450,6 +490,11 @@ bool Endpoint::waitSender(std::chrono::milliseconds timeout, Result* out) {
 
 bool Endpoint::waitReceiver(std::chrono::milliseconds timeout, Result* out) {
     return wait(m_receiverResult, timeout, out);
+}
+
+size_t Endpoint::outboundPending() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_outbound.size();
 }
 
 Endpoint::Stats Endpoint::stats() const {

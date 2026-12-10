@@ -261,6 +261,9 @@ static cfdp_status_t process_incoming(cfdp2_sender_t *s,
         printf("[SENDER2] Received Finished: delivery=%s\n",
                fin.delivery_code == CFDP_DELIVERY_COMPLETE
                    ? "COMPLETE" : "INCOMPLETE");
+        s->finished_received  = true;
+        s->finished_condition = fin.condition_code;
+        s->finished_delivery  = fin.delivery_code;
         *got_finished = true;
 
     } else {

@@ -20,7 +20,8 @@ namespace stack {
 
 struct ReceivedPacket {
     uint16_t apid = 0;
-    uint32_t timestamp = 0;    // From the secondary header, 0 without one
+    uint32_t timestamp = 0;     // From the secondary header, 0 without one
+    uint32_t bootTimestamp = 0; // From the secondary header, 0 without one
     std::vector<uint8_t> data; // User data field, after the secondary header
 };
 

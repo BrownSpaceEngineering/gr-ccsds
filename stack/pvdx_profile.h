@@ -41,13 +41,13 @@ constexpr size_t SPP_SECONDARY_HEADER_SIZE = SpacePacketSecondaryHeader::SIZE; /
 // ---- Radio payload: src/tasks/uhf_radio/uhf_radio_task.h ----
 constexpr size_t RADIO_PAYLOAD_MAX_SIZE = 512; // Largest SPP user data field (one CFDP PDU)
 
-// ---- Callsigns. These three disagree in the flight code (see report.md) ----
+// ---- Callsigns: the station callsign AC1VL (space padded) in all three, as in the flight code ----
 // src/tasks/uhf_radio/uhf_radio_task.c:61, checked on every uplinked SPP secondary header
-constexpr std::array<uint8_t, 6> GROUND_SPP_CALLSIGN = {'b', 's', 'e', 'g', 'n', 'd'};
-// src/tasks/cfdp/radio_routing.c:110, TODO(temp) placeholder on every downlinked packet
-constexpr std::array<uint8_t, 6> SAT_SPP_CALLSIGN = {'B', 'S', 'E', 'B', 'S', 'E'};
+constexpr std::array<uint8_t, 6> GROUND_SPP_CALLSIGN = {'A', 'C', '1', 'V', 'L', ' '};
+// src/tasks/cfdp/radio_routing.c:110, on every downlinked packet
+constexpr std::array<uint8_t, 6> SAT_SPP_CALLSIGN = {'A', 'C', '1', 'V', 'L', ' '};
 // src/tasks/cfdp/uplink_parse.h UPLINK_CALLSIGN, the first 6 octets of an uplink command file
-constexpr std::array<uint8_t, 6> UPLINK_FILE_CALLSIGN = {'P', 'V', 'D', 'X', 'G', 'S'};
+constexpr std::array<uint8_t, 6> UPLINK_FILE_CALLSIGN = {'A', 'C', '1', 'V', 'L', ' '};
 
 // ---- CFDP: src/tasks/cfdp/cfdp_pdu.h, cfdp_pdu.c, cfdp_task.h ----
 constexpr uint32_t ENTITY_ID_SPACECRAFT = 0x50564485; // The comment there says ASCII "PVDX", which is 0x50564458

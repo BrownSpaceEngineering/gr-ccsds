@@ -172,7 +172,7 @@ FlightView throughFlight(GroundUslp& uslp, SppLink& spp, const std::vector<uint8
     check(p.version == 0 && p.type == 1 && p.sec_flag == 1 && p.apid == pvdx::APID_CFDP && p.seq_flags == 3 &&
               std::memcmp(p.callsign, pvdx::GROUND_SPP_CALLSIGN.data(), 6) == 0 && p.timestamp + 5 >= now &&
               p.timestamp <= now + 5,
-          name + ": SPP is a telecommand, APID 2, unsegmented, callsign bsegnd, current time");
+          name + ": SPP is a telecommand, APID 2, unsegmented, callsign AC1VL, current time");
     check(p.data_len == cfdpPdu.size() && std::memcmp(p.data, cfdpPdu.data(), cfdpPdu.size()) == 0,
           name + ": the CFDP PDU arrives unchanged");
 
@@ -368,7 +368,7 @@ void flightToGround() {
         }
         auto parsed = spp.unwrap(received.data(), received.size(), &why);
         check(parsed && parsed->apid == c.apid && parsed->data == c.payload && parsed->timestamp == 0x11223344,
-              std::string(c.name) + ": ground SPP accepts it (telemetry, callsign BSEBSE) and the payload matches" +
+              std::string(c.name) + ": ground SPP accepts it (telemetry, callsign AC1VL) and the payload matches" +
                   (parsed ? "" : ": " + why));
     }
 

@@ -92,6 +92,7 @@ std::optional<ReceivedPacket> SppLink::unwrap(const uint8_t* bytes, size_t lengt
     out.apid = header.application_process_id;
     if (parsed->secondary_header) {
         out.timestamp = parsed->secondary_header->timestamp;
+        out.bootTimestamp = parsed->secondary_header->boot_timestamp;
     }
     out.data = std::move(parsed->data);
     return out;

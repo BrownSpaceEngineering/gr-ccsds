@@ -75,7 +75,9 @@
 #define CFDP_CHECK_TIMEOUT_S    5
 #endif
 #ifndef CFDP_CHECK_RETRY_LIMIT
-#define CFDP_CHECK_RETRY_LIMIT  3
+/* 20 silent rounds (~100 s): one NAK-to-resend cycle over PUSP takes a ground turn, a satellite turn of up to 10 s
+ * and two handovers, and over the air a lost NAK or resend costs a whole cycle. The satellite allows 16 turns. */
+#define CFDP_CHECK_RETRY_LIMIT  20
 #endif
 
 /*
@@ -311,6 +313,13 @@ typedef struct {
     int      eof_retry_count;
 
     time_t   finished_wait_start; /* wall time when we entered AWAIT_FINISHED */
+
+    /* What the receiver's Finished PDU said, once one arrived. A Finished with
+     * delivery INCOMPLETE still ends the transaction with CFDP_OK, so callers
+     * that care whether the file arrived read these. */
+    bool                  finished_received;
+    cfdp_condition_code_t finished_condition;
+    cfdp_delivery_code_t  finished_delivery;
 } cfdp2_sender_t;
 
 cfdp_status_t cfdp2_sender_init(cfdp2_sender_t *s,
