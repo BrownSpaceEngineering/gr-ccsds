@@ -54,15 +54,26 @@ public:
     std::vector<uint8_t> FourEncode(const uint8_t* data, size_t length);
     void PseudoRandomize(uint8_t* data, size_t length);
     std::vector<uint8_t> Decode(const uint8_t* coded, size_t length);
+    std::vector<uint8_t> fourDecode(const uint8_t* coded, size_t length);
     std::vector<uint8_t> FlushDecoder();
+    std::vector<uint8_t> fourFlushDecoder(size_t dataLength);
     void UndoPseudoRandomize(uint8_t* data, size_t length);
 
 private:
+
+    void fourAddCompareSelect(uint8_t rxSymbols);
+    void fourAppendBit(uint8_t bit, std::vector<uint8_t>& out);
+    void fourResetDecoder();
+
     void AddCompareSelect(uint8_t rxSymbols);
     void AppendBit(uint8_t bit, std::vector<uint8_t>& out);
     void ResetDecoder();
 
     static const uint8_t CONV_STATES = 64; // 2^(K-1), number of possible states for symbol
+    static const uint8_t fourCONV_STATES = 8; // 2^(K-1), number of possible states for symbol
+
+    static uint8_t fourConvOutputs(uint8_t state, uint8_t inputBit); //setup for lookup table
+    static uint8_t fourPrevState(uint8_t state, uint64_t decisions);
 
     static uint8_t ConvOutputs(uint8_t state, uint8_t inputBit); //setup for lookup table
     static uint8_t PrevState(uint8_t state, uint64_t decisions);
@@ -71,13 +82,22 @@ private:
     static const uint8_t TRACEBACK_DEPTH = 64; //not sure what depth exactly
     // --- State variables for Viterbi decoding ---
     std::array<std::array<uint8_t, 2>, CONV_STATES> m_expected{}; //lookup table for possible states for n+1 symbol
+    std::array<std::array<uint8_t, 2>, fourCONV_STATES> fourm_expected{}; //lookup table for possible states for n+1 symbol
     std::array<uint32_t, CONV_STATES> m_pathMetric{};             // Running cost of the best path into each state
+    std::array<uint32_t, CONV_STATES> fourm_pathMetric{};             // Running cost of the best path into each state
     std::array<uint64_t, TRACEBACK_DEPTH> m_survivors{};          // Ring buffer, one decision bit per state per step
+    std::array<uint64_t, TRACEBACK_DEPTH> fourm_survivors{};          // Ring buffer, one decision bit per state per step
     size_t m_decodeSteps = 0;
     size_t m_bitsEmitted = 0;
     uint8_t m_bestState = 0;
     uint8_t m_outByte = 0;
     uint8_t m_outBitCount = 0;
+
+    size_t fourm_decodeSteps = 0;
+    size_t fourm_bitsEmitted = 0;
+    uint8_t fourm_bestState = 0;
+    uint8_t fourm_outByte = 0;
+    uint8_t fourm_outBitCount = 0;
 
     /**
      * @brief Randomizes and optionally encodes the PSDU in place.
@@ -94,4 +114,5 @@ private:
     
     // --- State variables for convolutional encoding ---
     uint8_t convState = 0; 
+    uint8_t fourconvState = 0; 
 };
