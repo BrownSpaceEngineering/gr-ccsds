@@ -13,7 +13,7 @@ CXX ?= g++
 CC ?= gcc
 
 GR := ..
-CFDP_DIR := $(GR)/cfdp
+CFDP_DIR := $(GR)/cfdp-ai
 SPP_DIR := $(GR)/spp
 USLP_DIR := $(GR)/USLP
 # The PVDX flight OS, the source of truth, used only by test_flight_vectors. The default fits
