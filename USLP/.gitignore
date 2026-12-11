@@ -1,6 +1,7 @@
-USLP/PacketOutput.txt
-USLP/TestOutput.txt
-USLP/bytes.txt
-USLP/build/
-USLP/bin/
+PacketOutput.txt
+TestOutput.txt
+bytes.txt
+/build/
+/bin/
+.DS_Store
 cfdp/bin/
