@@ -410,7 +410,9 @@ void uplinkFile() {
     std::vector<uint8_t> four = {0, 0, 0, 7};
     std::vector<uint8_t> kepler(24, 0x40);
     std::vector<uint8_t> adcs(UPLINK_ADCS_PARAMETERS_SIZE, 0x00);
-    adcs[39] = 0xA8; // flip x, flip z, dipole off; reserved bits 2-0 clear
+    // Apply both maps and the coils: as built, with coil x reversed
+    const std::vector<uint8_t> adcsConfig = {0x07, 1, 2, 3, 1, 2, 3, 0x0F};
+    const std::vector<uint8_t> adcsOverride = {1, 0x00, 0x1E}; // B-dot only for 30 min
     file.commands = {UplinkCommand::enableDevice(3, true),
                      UplinkCommand::updateDisplay(bitmap),
                      UplinkCommand{UplinkCmd::TAKE_IV_CURVE, four},
@@ -423,18 +425,27 @@ void uplinkFile() {
                      UplinkCommand::setUnixTime(1764547200),
                      UplinkCommand::setAdcsOpMode(1),
                      UplinkCommand{UplinkCmd::ADCS_UPDATE_PARAMS, adcs},
-                     UplinkCommand::setPowerMode(2)};
+                     UplinkCommand::setPowerMode(2),
+                     UplinkCommand{UplinkCmd::SET_ADCS_CONFIG, adcsConfig},
+                     UplinkCommand{UplinkCmd::ADCS_OVERRIDE, adcsOverride}};
     auto bytes = buildUplinkFile(file);
 
     uint16_t nCmds = 0, types[16] = {};
     uint32_t ts = 0;
     bool ok = fv_uplink_parse(bytes.data(), bytes.size(), &nCmds, types, &ts) == 0;
-    bool order = ok && nCmds == 13;
-    for (uint16_t i = 0; order && i < 13; i++) {
+    const size_t count = file.commands.size();
+    bool order = ok && nCmds == count;
+    for (uint16_t i = 0; order && i < count; i++) {
         order = types[i] == i;
     }
-    check(ok, "flight uplink_packet_parse accepts all 13 commands");
-    check(order && ts == file.timestamp, "flight reads the 13 command types in order and the timestamp");
+    check(ok, "flight uplink_packet_parse accepts all " + std::to_string(count) + " commands");
+    std::string got;
+    for (uint16_t i = 0; ok && i < nCmds && i < 16; i++) {
+        got += (i ? "," : "") + std::to_string(types[i]);
+    }
+    check(order && ts == file.timestamp, "flight reads the " + std::to_string(count) +
+                                             " command types in order and the timestamp (types " + got + ", timestamp " +
+                                             std::to_string(ts) + " of " + std::to_string(file.timestamp) + ")");
     std::string why;
     check(parseUplinkFile(bytes, &why).has_value(), "ground parseUplinkFile accepts the same file");
 

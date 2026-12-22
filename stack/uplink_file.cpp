@@ -15,6 +15,12 @@ constexpr uint16_t FLIGHT_NUM_DEVICES = 12;
 constexpr uint16_t FLIGHT_ADCS_OPMODE_COUNT = 2;
 // src/states.h NUM_POWER_OVERRIDES (AUTO, FORCE_LOW, FORCE_HIGH), checked since flight commit c0a356e
 constexpr uint16_t FLIGHT_NUM_POWER_OVERRIDES = 3;
+// cfdp/uplink_parse.h: SET_ADCS_CONFIG's apply and coil_config bits, ADCS_OVERRIDE's kinds and longest time
+constexpr uint8_t FLIGHT_ADCS_CONFIG_APPLY_MASK = 0x07;
+constexpr uint8_t FLIGHT_ADCS_COIL_CONFIG_MASK = 0x3F;
+constexpr uint8_t FLIGHT_ADCS_OVERRIDE_CANCEL = 0;
+constexpr uint8_t FLIGHT_ADCS_OVERRIDE_KIND_COUNT = 3;
+constexpr uint16_t FLIGHT_ADCS_OVERRIDE_MAX_MINUTES = 1440;
 
 // Big-endian helpers of the SPP library (../spp/src/space_packet.h)
 void put16(std::vector<uint8_t>& out, uint16_t v) {
@@ -46,6 +52,8 @@ uint32_t uplinkCommandDataSize(UplinkCmd type) {
         case UplinkCmd::SET_ADCS_OP_MODE: return 2;
         case UplinkCmd::ADCS_UPDATE_PARAMS: return UPLINK_ADCS_PARAMETERS_SIZE;
         case UplinkCmd::SET_PWR_MODE: return 2;
+        case UplinkCmd::SET_ADCS_CONFIG: return UPLINK_ADCS_CONFIG_SIZE;
+        case UplinkCmd::ADCS_OVERRIDE: return UPLINK_ADCS_OVERRIDE_SIZE;
         case UplinkCmd::COUNT: break;
     }
     return 0;
@@ -66,6 +74,8 @@ const char* uplinkCommandName(UplinkCmd type) {
         case UplinkCmd::SET_ADCS_OP_MODE: return "SET_ADCS_OP_MODE";
         case UplinkCmd::ADCS_UPDATE_PARAMS: return "ADCS_UPDATE_PARAMS";
         case UplinkCmd::SET_PWR_MODE: return "SET_PWR_MODE";
+        case UplinkCmd::SET_ADCS_CONFIG: return "SET_ADCS_CONFIG";
+        case UplinkCmd::ADCS_OVERRIDE: return "ADCS_OVERRIDE";
         case UplinkCmd::COUNT: break;
     }
     return "UNKNOWN";
@@ -200,8 +210,19 @@ std::optional<UplinkFile> parseUplinkFile(const std::vector<uint8_t>& bytes, std
         if (cmdType == UplinkCmd::SET_PWR_MODE && first16(cmd.data) >= FLIGHT_NUM_POWER_OVERRIDES) {
             return fail("power override out of range");
         }
-        if (cmdType == UplinkCmd::ADCS_UPDATE_PARAMS && (cmd.data[39] & 0x07) != 0) {
-            return fail("ADCS parameter flags have reserved bits set");
+        if (cmdType == UplinkCmd::SET_ADCS_CONFIG &&
+            (cmd.data[0] == 0 || (cmd.data[0] & ~FLIGHT_ADCS_CONFIG_APPLY_MASK) != 0 ||
+             (cmd.data[7] & ~FLIGHT_ADCS_COIL_CONFIG_MASK) != 0)) {
+            return fail("ADCS config applies nothing, or sets reserved apply or coil bits");
+        }
+        if (cmdType == UplinkCmd::ADCS_OVERRIDE) {
+            const uint8_t kind = cmd.data[0];
+            const uint16_t minutes = static_cast<uint16_t>((cmd.data[1] << 8) | cmd.data[2]);
+            const bool cancel = kind == FLIGHT_ADCS_OVERRIDE_CANCEL;
+            if (kind >= FLIGHT_ADCS_OVERRIDE_KIND_COUNT || (cancel && minutes != 0) ||
+                (!cancel && (minutes == 0 || minutes > FLIGHT_ADCS_OVERRIDE_MAX_MINUTES))) {
+                return fail("ADCS override kind or minutes out of range");
+            }
         }
         file.commands.push_back(std::move(cmd));
     }

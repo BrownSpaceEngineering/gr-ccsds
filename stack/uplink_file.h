@@ -32,6 +32,8 @@ enum class UplinkCmd : uint16_t {
   SET_ADCS_OP_MODE,
   ADCS_UPDATE_PARAMS,
   SET_PWR_MODE,
+  SET_ADCS_CONFIG, // u8 apply | i8[3] mag_map | i8[3] gyro_map | u8 coil_config
+  ADCS_OVERRIDE,   // u8 kind | u16 minutes
   COUNT, // Not a command
 };
 
@@ -40,7 +42,11 @@ constexpr size_t UPLINK_CMD_HEADER_SIZE = 6;
 constexpr size_t UPLINK_MAX_CMDS = 16;
 constexpr size_t UPLINK_DISPLAY_BITMAP_SIZE =
     8192; // 256 x 64 pixels, 4 bits each
-constexpr size_t UPLINK_ADCS_PARAMETERS_SIZE = 40;
+// uplink_parse.h: a TLE's mean elements (f64 epoch, 7 x f32); the flip and dipole flags moved to SET_ADCS_CONFIG
+// and ADCS_OVERRIDE
+constexpr size_t UPLINK_ADCS_PARAMETERS_SIZE = 8 + 4 * 7;
+constexpr size_t UPLINK_ADCS_CONFIG_SIZE = 8;
+constexpr size_t UPLINK_ADCS_OVERRIDE_SIZE = 3;
 
 // Data size each command must have (command_data_sizes in uplink_parse.c)
 uint32_t uplinkCommandDataSize(UplinkCmd type);
