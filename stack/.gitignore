@@ -1,3 +1,5 @@
 build/
 bin/
 ground_out/
+# The real uplink password, see pvdx_profile.h
+uplink_password_secret.h

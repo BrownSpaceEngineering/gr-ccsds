@@ -176,6 +176,10 @@ FlightView throughFlight(GroundUslp& uslp, SppLink& spp, const std::vector<uint8
               std::memcmp(p.callsign, pvdx::GROUND_SPP_CALLSIGN.data(), 6) == 0 && p.timestamp + 5 >= now &&
               p.timestamp <= now + 5,
           name + ": SPP is a telecommand, APID 2, unsegmented, callsign AC1VL, current time");
+    uint8_t flightPassword[4];
+    fv_uplink_password(flightPassword);
+    check(std::memcmp(p.password, flightPassword, 4) == 0,
+          name + ": it carries the uplink password the satellite requires (uplink_password.h)");
     check(p.data_len == cfdpPdu.size() && std::memcmp(p.data, cfdpPdu.data(), cfdpPdu.size()) == 0,
           name + ": the CFDP PDU arrives unchanged");
 

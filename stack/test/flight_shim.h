@@ -30,6 +30,7 @@ typedef struct {
     uint16_t apid, seq_count;
     uint32_t timestamp, boot_timestamp;
     uint8_t callsign[6];
+    uint8_t password[4]; // Telecommands only (zero in telemetry)
     const uint8_t *data;
     size_t data_len; // User data, after the secondary header
 } fv_spp_t;
@@ -53,6 +54,9 @@ int fv_cfdp_ack(const uint8_t *field, size_t len, uint8_t *directive, uint8_t *s
 int fv_cfdp_finished(const uint8_t *field, size_t len, uint8_t *cond, uint8_t *delivery, uint8_t *status);
 int fv_cfdp_nak(const uint8_t *field, size_t len, uint32_t *scope_start, uint32_t *scope_end, uint32_t *first_start,
                 uint32_t *first_end);
+
+// ---- src/tasks/uhf_radio/uplink_password.h: the password the satellite requires in uplinked packets ----
+void fv_uplink_password(uint8_t out[4]);
 
 // ---- src/tasks/cfdp/uplink_parse.c ----
 int fv_uplink_parse(const uint8_t *buf, size_t len, uint16_t *n_cmds, uint16_t types[16], uint32_t *timestamp);

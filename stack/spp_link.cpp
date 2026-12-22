@@ -37,7 +37,8 @@ std::vector<uint8_t> SppLink::wrap(uint16_t apid, const uint8_t* data, size_t le
     // (fsw/PVDXosV2/src/tasks/uhf_radio/uhf_radio_task.c), so it must be the real time.
     SpacePacketSecondaryHeader secondary;
     secondary.timestamp = unixNow();
-    secondary.boot_timestamp = m_bootTime;
+    // A telecommand carries the uplink password where telemetry has the boot timestamp (flight spp.h)
+    secondary.boot_timestamp = m_config.ourType == TELECOMMAND ? passwordWord() : m_bootTime;
     secondary.callsign = m_config.ourCallsign;
     packet.secondary_header = secondary;
 
@@ -84,6 +85,10 @@ std::optional<ReceivedPacket> SppLink::unwrap(const uint8_t* bytes, size_t lengt
     if (parsed->secondary_header && parsed->secondary_header->callsign != m_config.peerCallsign) {
         return fail("callsign does not match the peer");
     }
+    if (parsed->secondary_header && header.packet_type == TELECOMMAND &&
+        parsed->secondary_header->boot_timestamp != passwordWord()) {
+        return fail("wrong uplink password");
+    }
     if (parsed->data.empty()) {
         return fail("empty user data field");
     }
@@ -92,10 +97,16 @@ std::optional<ReceivedPacket> SppLink::unwrap(const uint8_t* bytes, size_t lengt
     out.apid = header.application_process_id;
     if (parsed->secondary_header) {
         out.timestamp = parsed->secondary_header->timestamp;
-        out.bootTimestamp = parsed->secondary_header->boot_timestamp;
+        out.bootTimestamp = header.packet_type == TELEMETRY ? parsed->secondary_header->boot_timestamp : 0;
     }
     out.data = std::move(parsed->data);
     return out;
+}
+
+uint32_t SppLink::passwordWord() const {
+    const auto& p = m_config.uplinkPassword;
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
 }
 
 } // namespace stack

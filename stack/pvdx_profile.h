@@ -49,6 +49,18 @@ constexpr std::array<uint8_t, 6> SAT_SPP_CALLSIGN = {'A', 'C', '1', 'V', 'L', ' 
 // src/tasks/cfdp/uplink_parse.h UPLINK_CALLSIGN, the first 6 octets of an uplink command file
 constexpr std::array<uint8_t, 6> UPLINK_FILE_CALLSIGN = {'A', 'C', '1', 'V', 'L', ' '};
 
+// ---- Uplink password: src/tasks/uhf_radio/uplink_password.h ----
+// Octets 4-7 of every uplinked SPP secondary header (where a downlinked one has its boot timestamp); the satellite drops
+// uplinked packets without it. The real one is in uplink_password_secret.h next to this file, gitignored: the same file
+// as the flight one (#define UPLINK_PASSWORD {0x.., 0x.., 0x.., 0x..}). Without it, the flight default (public) is used.
+// Run `make clean` after creating or deleting the file.
+#if __has_include("uplink_password_secret.h")
+    #include "uplink_password_secret.h"
+#else
+    #define UPLINK_PASSWORD {0x12, 0x34, 0x56, 0x78}
+#endif
+constexpr std::array<uint8_t, 4> UPLINK_PASSWORD_OCTETS = UPLINK_PASSWORD;
+
 // ---- CFDP: src/tasks/cfdp/cfdp_pdu.h, cfdp_pdu.c, cfdp_task.h ----
 constexpr uint32_t ENTITY_ID_SPACECRAFT = 0x50564485; // The comment there says ASCII "PVDX", which is 0x50564458
 constexpr uint32_t ENTITY_ID_GROUND = 0x02;

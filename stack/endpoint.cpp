@@ -46,10 +46,12 @@ CfdpPort::SendFn Endpoint::queueTo(Endpoint* self) {
 
 SppLink::Config Endpoint::sppConfig(Role role) {
     if (role == Role::Ground) {
-        return SppLink::Config{TELECOMMAND, pvdx::GROUND_SPP_CALLSIGN, TELEMETRY, pvdx::SAT_SPP_CALLSIGN, true};
+        return SppLink::Config{TELECOMMAND, pvdx::GROUND_SPP_CALLSIGN, TELEMETRY, pvdx::SAT_SPP_CALLSIGN, true,
+                               pvdx::UPLINK_PASSWORD_OCTETS};
     }
-    // The satellite accepts uplinked packets with or without a secondary header (uhf_radio_task.c)
-    return SppLink::Config{TELEMETRY, pvdx::SAT_SPP_CALLSIGN, TELECOMMAND, pvdx::GROUND_SPP_CALLSIGN, false};
+    // The satellite drops uplinked packets without a secondary header, or with the wrong password (uhf_radio_task.c)
+    return SppLink::Config{TELEMETRY, pvdx::SAT_SPP_CALLSIGN, TELECOMMAND, pvdx::GROUND_SPP_CALLSIGN, true,
+                           pvdx::UPLINK_PASSWORD_OCTETS};
 }
 
 USLPConfig makePvdxUslpConfig(const std::string& name, uint16_t maxFrameLength) {

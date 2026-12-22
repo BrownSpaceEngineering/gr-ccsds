@@ -7,6 +7,7 @@
 #include "ccsds.h"
 #include "cfdp_pdu.h"
 #include "spp.h"
+#include "tasks/uhf_radio/uplink_password.h"
 #include "uplink_parse.h"
 #include "uslp.h"
 
@@ -59,10 +60,17 @@ int fv_spp_parse(uint8_t *bytes, size_t len, fv_spp_t *out) {
     out->timestamp = view.secondary_header.timestamp;
     out->boot_timestamp = view.secondary_header.boot_timestamp;
     memcpy(out->callsign, view.secondary_header.callsign, 6);
+    memcpy(out->password, view.secondary_header.password, 4);
     out->data = (const uint8_t *)view.data;
     // data_length counts the secondary header too (spp.h)
     out->data_len = (size_t)view.header.data_length + 1 - (view.header.secondary_header_flag ? SPP_SECONDARY_HEADER_SIZE : 0);
     return 0;
+}
+
+void fv_uplink_password(uint8_t out[4]) {
+    static const uint8_t password[] = UPLINK_PASSWORD;
+    _Static_assert(sizeof(password) == 4, "UPLINK_PASSWORD must be 4 bytes");
+    memcpy(out, password, 4);
 }
 
 int fv_spp_build(uint16_t apid, uint8_t type, const uint8_t callsign[6], const uint8_t *data, size_t len, uint8_t *buf,

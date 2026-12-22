@@ -82,13 +82,16 @@ public:
 // fsw/PVDXosV2/src/ccsds/spp.h: timestamp (u32), boot_timestamp (u32), then
 // the 6-octet callsign as is. Integers are sent most significant octet first.
 // The satellite sets its clock from the timestamp of every uplinked packet.
+// In a telecommand (uplink), octets 4-7 are the uplink password instead of a
+// boot timestamp: boot_timestamp then holds the password's 4 octets, read as a
+// big-endian u32 (stack/spp_link.cpp fills and checks it).
 class SpacePacketSecondaryHeader {
 public:
   static constexpr std::size_t CALLSIGN_SIZE = 6;
   static constexpr std::size_t SIZE = 8 + CALLSIGN_SIZE;
 
   uint32_t timestamp = 0;      // Unix time in seconds
-  uint32_t boot_timestamp = 0; // Unix time of the sender's boot
+  uint32_t boot_timestamp = 0; // Unix time of the sender's boot; in a telecommand, the uplink password
   std::array<uint8_t, CALLSIGN_SIZE> callsign{};
 
   SpacePacketSecondaryHeader() {}
