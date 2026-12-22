@@ -426,6 +426,14 @@ void Endpoint::receiveFile() {
         if (rc == CFDP_OK) {
             rc = cfdp2_receiver_run(&receiver);
         }
+        if (rc != CFDP_OK && receiver.state == CFDP2_RECV_AWAIT_FINISHED_ACK) {
+            // The checksum passed and Finished(complete) went out; only the sender's ACK of it is missing (the pass
+            // ended first). The receiver keeps such a file when its Finished retries run out, so keep it here too
+            Log::line(m_name, std::string("CFDP receive: file verified, but the link ended (") + cfdp_status_str(rc) +
+                                  ") before the sender acknowledged Finished; keeping it");
+            receiver.state = CFDP2_RECV_FINISHED;
+            rc = CFDP_OK;
+        }
         std::string fileName;
         if (rc == CFDP_OK) {
             std::string base = std::filesystem::path(receiver.dst_filename).filename().string();

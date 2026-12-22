@@ -311,6 +311,7 @@ typedef struct {
     /* ACK / retry timer state */
     time_t   eof_sent_time;     /* wall time when last EOF was sent */
     int      eof_retry_count;
+    bool     eof_acked;         /* ACK(EOF) or Finished seen: a NAK alone doesn't prove the EOF arrived */
 
     time_t   finished_wait_start; /* wall time when we entered AWAIT_FINISHED */
 

@@ -8,8 +8,10 @@
 #include "cfdp_class2.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <assert.h>
+#include <unistd.h>
 
 static int failures = 0;
 
@@ -270,6 +272,98 @@ static void test_wire_bits(void)
 /* -----------------------------------------------------------------------
  * Main
  * ---------------------------------------------------------------------- */
+
+/* -----------------------------------------------------------------------
+ * Sender: a NAK before EOF arrived doesn't stand in for ACK(EOF)
+ *
+ * Seen on the flat sat (soak run 20261221T064756Z): the Metadata and EOF
+ * were lost, PVDXos NAKed the Metadata when the File Data came, and the
+ * sender took the NAK as an ACK(EOF): it re-sent the Metadata and waited
+ * for a Finished that the receiver, still without EOF, could never send.
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+    int     metadata_sent, eof_sent;
+    int     eof_after_resent_metadata;  /* EOFs sent after the 2nd Metadata */
+    bool    nak_pending, nak_given;
+    cfdp2_sender_t *s;
+} lossy_link_t;
+
+static int directive_of(const uint8_t *buf, size_t len, bool *is_data)
+{
+    cfdp_pdu_header_t hdr;
+    int n = cfdp_decode_header(buf, len, &hdr);
+    if (n < 0) return -1;
+    *is_data = hdr.pdu_type == CFDP_PDU_FILE_DATA;
+    return *is_data ? -1 : buf[n];
+}
+
+static cfdp_status_t lossy_send(cfdp_transport_t *t, const uint8_t *buf, size_t len)
+{
+    lossy_link_t *l = t->priv;
+    bool is_data = false;
+    int code = directive_of(buf, len, &is_data);
+    if (code == CFDP_DIRECTIVE_METADATA) {
+        l->metadata_sent++;            /* The first one is lost */
+    } else if (code == CFDP_DIRECTIVE_EOF) {
+        l->eof_sent++;                 /* So is the first EOF */
+        if (l->metadata_sent >= 2) l->eof_after_resent_metadata++;
+    } else if (is_data && !l->nak_given) {
+        l->nak_pending = true;         /* File Data without Metadata: NAK [0,0) */
+    }
+    return CFDP_OK;
+}
+
+static int lossy_recv(cfdp_transport_t *t, uint8_t *buf, size_t max_len)
+{
+    lossy_link_t *l = t->priv;
+    if (!l->nak_pending || l->eof_sent == 0) return 0;  /* Answer once the sender waits */
+    l->nak_pending = false;
+    l->nak_given = true;
+
+    cfdp_nak_pdu_t nak = {.scope_start = 0, .scope_end = 0, .gap_count = 1, .gaps = {{0, 0}}};
+    uint8_t df[64];
+    int dlen = cfdp2_encode_nak(&nak, df, sizeof(df));
+    cfdp_pdu_header_t hdr = {
+        .version = 1, .pdu_type = CFDP_PDU_FILE_DIRECTIVE, .direction = CFDP_DIR_TOWARD_SENDER,
+        .tx_mode = CFDP_TX_MODE_ACKNOWLEDGED, .data_field_len = (uint16_t)dlen,
+        .entity_id_len = l->s->entity_id_len, .seq_num_len = l->s->seq_num_len,
+        .source_entity_id = l->s->source_entity_id, .dest_entity_id = l->s->dest_entity_id,
+        .transaction_seq_num = l->s->seq_num,
+    };
+    int hlen = cfdp_encode_header(&hdr, buf, max_len);
+    memcpy(buf + hlen, df, (size_t)dlen);
+    return hlen + dlen;
+}
+
+static void test_sender_resends_eof_after_an_early_nak(void)
+{
+    char path[512];
+    const char *dir = getenv("TMPDIR");
+    snprintf(path, sizeof(path), "%s/cfdp_test_XXXXXX", dir && *dir ? dir : "/tmp");
+    int fd = mkstemp(path);
+    CHECK(fd >= 0, "early NAK: temp file");
+    if (fd < 0) return;
+    CHECK(write(fd, "PVDX uplink", 11) == 11, "early NAK: temp file written");
+    close(fd);
+
+    cfdp2_sender_t s;
+    lossy_link_t link = {0};
+    link.s = &s;
+    cfdp_transport_t t = {.send = lossy_send, .recv = lossy_recv, .priv = &link};
+    CHECK(cfdp2_sender_init(&s, 1, 2, 7, 1, 1, 64, &t) == CFDP_OK, "early NAK: sender init");
+    CHECK(cfdp2_sender_start(&s, path, "uplink.bin") == CFDP_OK, "early NAK: sender start");
+
+    /* Far fewer steps than the 5 s ACK timer would need to resend EOF on its own */
+    for (int i = 0; i < 50 && link.eof_after_resent_metadata == 0; i++) {
+        if (cfdp2_sender_step(&s) != CFDP_OK) break;
+    }
+    CHECK(link.metadata_sent == 2, "early NAK: Metadata re-sent");
+    CHECK(link.eof_after_resent_metadata == 1, "early NAK: EOF sent again after it, not taken as ACKed");
+    cfdp2_sender_destroy(&s);
+    unlink(path);
+}
+
 int main(void)
 {
     printf("=== CFDP PDU Unit Tests ===\n\n");
@@ -297,6 +391,9 @@ int main(void)
     printf("\n-- Edge cases --\n");
     test_encode_buf_too_small();
     test_decode_truncated_header();
+
+    printf("\n-- Class 2 sender --\n");
+    test_sender_resends_eof_after_an_early_nak();
 
     printf("\n===========================\n");
     if (failures == 0) {

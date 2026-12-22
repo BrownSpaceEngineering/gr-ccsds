@@ -15,8 +15,8 @@
  *
  *   AWAIT_EOF_ACK: step(): poll recv()
  *          ACK(EOF) received -> AWAIT_FINISHED
- *          NAK received -> RETRANSMIT  (the receiver only NAKs after it
- *                          has seen EOF, so a NAK is an implicit ACK(EOF))
+ *          NAK received -> RETRANSMIT  (not an implicit ACK(EOF): PVDXos NAKs
+ *                          missing Metadata as soon as File Data arrives, before EOF)
  *          timer expired, retry < limit -> SEND_EOF (resend)
  *          timer expired, retry >= limit -> CANCELLED
  *
@@ -27,7 +27,7 @@
  *
  *   RETRANSMIT: step(): replay one segment per call from nak_gaps
  *          Metadata requested? re-send Metadata first
- *          all gaps replayed -> AWAIT_FINISHED
+ *          all gaps replayed -> SEND_EOF if no ACK(EOF) yet, else AWAIT_FINISHED
  *
  *   FINISHED / CANCELLED - terminal
  *
@@ -229,6 +229,7 @@ static cfdp_status_t process_incoming(cfdp2_sender_t *s,
         if (ack.acked_directive == CFDP_DIRECTIVE_EOF) {
             printf("[SENDER2] Received ACK(EOF)\n");
             *got_eof_ack = true;
+            s->eof_acked = true;
         }
         /* ACK(Finished) can arrive in AWAIT_FINISHED but we don't
            need to act on it — receiving Finished is sufficient. */
@@ -327,6 +328,7 @@ cfdp_status_t cfdp2_sender_start(cfdp2_sender_t *s,
     s->nak_gaps.count  = 0;
     s->metadata_requested = false;
     s->eof_retry_count = 0;
+    s->eof_acked       = false;
     s->state           = CFDP2_SENDER_SEND_METADATA;
     return CFDP_OK;
 }
@@ -415,6 +417,7 @@ cfdp_status_t cfdp2_sender_step(cfdp2_sender_t *s)
             if (rc != CFDP_OK) return rc;
 
             if (got_eof_ack) {
+                s->eof_acked = true;
                 s->state = CFDP2_SENDER_AWAIT_FINISHED;
                 s->finished_wait_start = time(NULL);
                 return CFDP_OK;
@@ -428,10 +431,9 @@ cfdp_status_t cfdp2_sender_step(cfdp2_sender_t *s)
                 s->state = CFDP2_SENDER_FINISHED;
                 return CFDP_OK;
             }
-            /* A NAK proves the receiver saw our EOF (its ACK was lost).
-               Don't burn EOF retries — go service the NAK. */
+            /* Service the NAK, then send EOF again (RETRANSMIT does, until
+               it's ACKed): the receiver may have NAKed before our EOF came */
             if (s->nak_gaps.count > 0 || s->metadata_requested) {
-                printf("[SENDER2] NAK implies EOF was received\n");
                 s->retransmit_gap_idx = 0;
                 s->retransmit_offset  = s->nak_gaps.count
                                         ? s->nak_gaps.gaps[0].start : 0;
@@ -518,10 +520,11 @@ cfdp_status_t cfdp2_sender_step(cfdp2_sender_t *s)
         }
 
         if (s->retransmit_gap_idx >= s->nak_gaps.count) {
-            /* All gaps replayed — clear the list and wait again */
+            /* All gaps replayed — clear the list and wait again, after
+               sending EOF again if it hasn't been ACKed */
             s->nak_gaps.count = 0;
             s->finished_wait_start = time(NULL);   /* reset inactivity timer */
-            s->state = CFDP2_SENDER_AWAIT_FINISHED;
+            s->state = s->eof_acked ? CFDP2_SENDER_AWAIT_FINISHED : CFDP2_SENDER_SEND_EOF;
             return CFDP_OK;
         }
 
