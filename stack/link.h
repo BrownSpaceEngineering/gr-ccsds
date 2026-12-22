@@ -37,8 +37,9 @@ public:
         unsigned undecodable = 0;    // Bursts whose capture did not decode to a frame
     };
 
-    // Octets the ground flowgraph captures after each SFD (pvdx_trx.py --capture)
-    static constexpr size_t GROUND_CAPTURE_LENGTH = 1100;
+    // Octets the ground flowgraph captures after each SFD (pvdx_trx.py --capture): the coded octets of the longest
+    // downlink frame, which are twice its length plus a tail
+    static constexpr size_t GROUND_CAPTURE_LENGTH = 1200;
 
     Link(Endpoint& ground, Endpoint& satellite, Options options);
 

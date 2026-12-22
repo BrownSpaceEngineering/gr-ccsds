@@ -99,14 +99,9 @@ void Link::carry(Side from, const uint8_t* frame, size_t length) {
             m_stats.dropped++;
             return;
         }
-        if (chance(m_rng) < m_options.corruptRate && !air.empty()) {
-            std::uniform_int_distribution<size_t> bit(0, air.size() * 8 - 1);
-            size_t b = bit(m_rng);
-            air[b / 8] ^= static_cast<uint8_t>(1u << (b % 8));
-            m_stats.corrupted++;
-        }
         if (from == Side::Ground) {
-            air.resize(pvdx::UHF_UPLINK_RAW_LENGTH); // The satellite's fixed raw receive length
+            // The satellite's radio decodes its fixed raw receive length: the coded octets of exactly that many
+            air.resize(fecEncode(std::vector<uint8_t>(pvdx::UHF_UPLINK_RAW_LENGTH)).size());
         } else {
             std::uniform_int_distribution<int> noise(0, 255);
             while (air.size() < GROUND_CAPTURE_LENGTH) {
@@ -121,6 +116,17 @@ void Link::carry(Side from, const uint8_t* frame, size_t length) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stats.undecodable++;
         return;
+    }
+    {
+        // Corruption flips a bit of the decoded frame: an error the FEC didn't correct (one flipped coded bit would be)
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::uniform_real_distribution<double> chance(0.0, 1.0);
+        if (chance(m_rng) < m_options.corruptRate && !decoded->empty()) {
+            std::uniform_int_distribution<size_t> bit(0, decoded->size() * 8 - 1);
+            size_t b = bit(m_rng);
+            (*decoded)[b / 8] ^= static_cast<uint8_t>(1u << (b % 8));
+            m_stats.corrupted++;
+        }
     }
     Endpoint& to = from == Side::Ground ? m_satellite : m_ground;
     to.receiveFrame(decoded->data(), decoded->size());

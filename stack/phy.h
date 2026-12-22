@@ -6,7 +6,9 @@
 //   preamble (0x55 octets) | SFD 90 4E | randomized USLP frame
 //
 // There is no PHY header and no hardware FCS. The frame is randomized with the CCSDS
-// x^17 + x^14 + 1 sequence in software (ccsds_pseudorandomize on the satellite).
+// x^17 + x^14 + 1 sequence in software (ccsds_pseudorandomize on the satellite), then the
+// radio codes it with FEC (fecEncode below): every octet after the SFD is coded, so a burst
+// carries twice the frame's octets, plus a tail.
 //
 // Uplink: the satellite reads exactly 512 octets after the SFD, so an uplink frame must be
 // at most 512 octets and is padded to 512 before randomizing.
@@ -35,7 +37,13 @@ std::vector<uint8_t> encodeDownlinkBurst(const uint8_t* frame, size_t length);
 // shorter than the frame length in it.
 std::optional<std::vector<uint8_t>> decodeAfterSfd(const uint8_t* octets, size_t length, std::string* why);
 
-// The octets after the SFD in a burst built by the functions above
+// The AT86RF215's FEC in coded RAW mode (see phy.cpp): rate 1/2, so the coded octets are
+// twice the input's, plus one for the 3 tail bits. fecDecode takes coded octets (a capture
+// may be cut off anywhere) and gives every whole input octet they hold.
+std::vector<uint8_t> fecEncode(const std::vector<uint8_t>& info);
+std::vector<uint8_t> fecDecode(const uint8_t* coded, size_t length);
+
+// The octets after the SFD in a burst built by the functions above (still coded)
 std::vector<uint8_t> octetsAfterSfd(const std::vector<uint8_t>& burst);
 
 } // namespace stack

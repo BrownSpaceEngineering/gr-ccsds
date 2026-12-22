@@ -148,8 +148,10 @@ FlightView throughFlight(GroundUslp& uslp, SppLink& spp, const std::vector<uint8
         check(false, name + ": burst: " + why);
         return v;
     }
-    std::vector<uint8_t> air = octetsAfterSfd(*burst);
-    check(air.size() == pvdx::UHF_UPLINK_RAW_LENGTH, name + ": 512 octets follow the SFD");
+    // The satellite's AT86RF215 decodes the FEC and hands the flight code its fixed raw receive length
+    std::vector<uint8_t> coded = octetsAfterSfd(*burst);
+    std::vector<uint8_t> air = fecDecode(coded.data(), coded.size());
+    check(air.size() == pvdx::UHF_UPLINK_RAW_LENGTH, name + ": 512 octets follow the SFD once decoded");
     fv_randomize(air.data(), air.size()); // Flight ccsds_undo_pseudorandomize
 
     fv_frame_t f{};
@@ -345,8 +347,9 @@ void flightToGround() {
         frame.resize(frameLength);
         fv_randomize(frame.data(), frame.size()); // What the satellite puts on the air
 
-        // The ground flowgraph captures a fixed count after the SFD, with noise after the frame
-        std::vector<uint8_t> capture = frame;
+        // The satellite's radio codes the frame; the ground flowgraph captures a fixed count after the SFD, with noise
+        // after the burst
+        std::vector<uint8_t> capture = fecEncode(frame);
         std::mt19937 rng(7);
         while (capture.size() < Link::GROUND_CAPTURE_LENGTH) {
             capture.push_back(static_cast<uint8_t>(rng()));
