@@ -66,6 +66,23 @@ f=$(json "$OUT/lossy.json" 'd["received"][0]["path"]')
 check "cmp -s '$f' '$OUT/sat_lossy/photo.bin'" "received photo is identical to what the satellite sent"
 check "grep -q 'loss 0.050' $OUT/sat_lossy.err && grep -q 'lost' $OUT/sat_lossy.err" "the simulated link dropped frames"
 
+echo "[full] pvdx_ground's own simulated loss (--drop-rate, --corrupt-rate), lossless satellite"
+start_sat groundloss --beacon-s 0
+# 240 s: each lost EOF or ACK costs CFDP_ACK_TIMEOUT_S (20 s) on a half-duplex link, so 120 s ran out in about half of
+# the runs while the transfer was still recovering
+./bin/pvdx_ground --photos 1 --timeout 240 --drop-rate 0.1 --corrupt-rate 0.05 --loss-seed 11 --out "$OUT/groundloss" \
+    --json "$OUT/groundloss.json" > "$OUT/groundloss.out" 2> "$OUT/groundloss.err"
+rc=$?
+stop_sat
+check "[ $rc -eq 0 ]" "exit 0"
+check "[ \"\$(json $OUT/groundloss.json 'd[\"uplink\"][\"delivery\"]')\" = complete ]" "JSON: uplink delivery complete"
+f=$(json "$OUT/groundloss.json" 'd["received"][0]["path"]')
+check "cmp -s '$f' '$OUT/sat_groundloss/photo.bin'" "received photo is identical to what the satellite sent"
+check "[ \"\$(json $OUT/groundloss.json 'd[\"stats\"][\"sim_uplink_dropped\"] > 0 and d[\"stats\"][\"sim_downlink_dropped\"] > 0')\" = True ]" \
+    "JSON: frames dropped both ways"
+check "[ \"\$(json $OUT/groundloss.json 'd[\"stats\"][\"sim_uplink_corrupted\"] + d[\"stats\"][\"sim_downlink_corrupted\"] > 0')\" = True ]" \
+    "JSON: frames corrupted"
+
 echo "[full] uplink only: the satellite gets the ground's last ACK(Finished) before pvdx_ground exits"
 start_sat ack --beacon-s 0 --loss 0.05 --seed 3
 ./bin/pvdx_ground --photos 0 --timeout 60 --out "$OUT/ack" --json "$OUT/ack.json" > "$OUT/ack.out" 2> "$OUT/ack.err"

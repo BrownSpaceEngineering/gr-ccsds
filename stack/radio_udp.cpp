@@ -12,10 +12,12 @@
 
 #include "log.h"
 #include "phy.h"
+#include "pvdx_profile.h"
 
 namespace stack {
 
-RadioUdpLink::RadioUdpLink(Endpoint& ground, Options options) : m_ground(ground), m_options(std::move(options)) {
+RadioUdpLink::RadioUdpLink(Endpoint& ground, Options options)
+    : m_ground(ground), m_options(std::move(options)), m_rng(m_options.lossSeed) {
     m_ground.connect([this](const uint8_t* frame, size_t length) { transmit(frame, length); });
 }
 
@@ -82,13 +84,36 @@ RadioUdpLink::Stats RadioUdpLink::stats() const {
 }
 
 void RadioUdpLink::transmit(const uint8_t* frame, size_t length) {
+    // Simulated corruption flips a frame bit before coding: an error the satellite's FEC decoder didn't correct
+    std::vector<uint8_t> copy(frame, frame + length);
+    bool corrupted = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (length > 0 && chance(m_options.uplinkCorruptRate)) {
+            flipBit(copy.data(), 0, length);
+            corrupted = true;
+        }
+    }
     std::string why;
-    auto burst = encodeUplinkBurst(frame, length, m_options.extraPreamble, &why);
+    auto burst = encodeUplinkBurst(copy.data(), length, m_options.extraPreamble, &why);
     if (!burst || m_txSocket < 0) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_stats.framesRefused++;
         Log::line("radio", burst ? "frame dropped: radio link not started" : "frame dropped: " + why);
         return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (chance(m_options.uplinkDropRate)) {
+            m_stats.uplinkDropped++;
+            Log::line("radio", "uplink burst dropped (simulated loss)");
+            return;
+        }
+        if (corrupted) {
+            m_stats.uplinkCorrupted++;
+            Log::line("radio", "uplink burst corrupted (simulated loss)");
+        }
     }
 
     ssize_t sent = sendto(m_txSocket, burst->data(), burst->size(), 0, reinterpret_cast<const sockaddr*>(&m_flowgraph),
@@ -123,8 +148,35 @@ void RadioUdpLink::receiveLoop() {
             Log::line("radio", "capture of " + std::to_string(n) + " octets dropped: " + why);
             continue;
         }
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (chance(m_options.downlinkDropRate)) {
+                m_stats.downlinkDropped++;
+                Log::line("radio", "downlink frame dropped (simulated loss)");
+                continue;
+            }
+            if (chance(m_options.downlinkCorruptRate) && !frame->empty()) {
+                flipBit(frame->data(), 0, frame->size());
+                m_stats.downlinkCorrupted++;
+                Log::line("radio", "downlink frame corrupted (simulated loss)");
+            }
+        }
         m_ground.receiveFrame(frame->data(), frame->size()); // Endpoint and USLP check SCID, VC and FECF
     }
+}
+
+bool RadioUdpLink::chance(double rate) {
+    if (rate <= 0.0) {
+        return false;
+    }
+    std::uniform_real_distribution<double> draw(0.0, 1.0);
+    return draw(m_rng) < rate;
+}
+
+void RadioUdpLink::flipBit(uint8_t* data, size_t begin, size_t end) {
+    std::uniform_int_distribution<size_t> bit(begin * 8, end * 8 - 1);
+    const size_t b = bit(m_rng);
+    data[b / 8] ^= static_cast<uint8_t>(1u << (b % 8));
 }
 
 } // namespace stack

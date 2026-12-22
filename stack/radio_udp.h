@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -33,6 +34,14 @@ public:
         // 0x55 octets added before the standard 8-octet preamble of each uplink burst. 56
         // makes about 10 ms at 50 kb/s, time for the satellite radio to re-arm between bursts.
         size_t extraPreamble = 56;
+        // Simulated loss, for testing the link layers over the real radio (pvdx_ground --drop-rate and friends): the
+        // chance that an uplink burst is never sent, or goes out with one bit of its frame flipped, and the chance
+        // that a decoded downlink frame is thrown away, or has one bit flipped (its FECF then fails). 0 is none.
+        double uplinkDropRate = 0.0;
+        double uplinkCorruptRate = 0.0;
+        double downlinkDropRate = 0.0;
+        double downlinkCorruptRate = 0.0;
+        uint32_t lossSeed = 1;
     };
 
     struct Stats {
@@ -40,6 +49,10 @@ public:
         unsigned framesRefused = 0; // Over the 512-octet uplink length, or the send failed
         unsigned captures = 0;      // Datagrams from the flowgraph
         unsigned decodeFailures = 0;
+        unsigned uplinkDropped = 0; // By the simulated loss above
+        unsigned uplinkCorrupted = 0;
+        unsigned downlinkDropped = 0;
+        unsigned downlinkCorrupted = 0;
     };
 
     RadioUdpLink(Endpoint& ground, Options options);
@@ -63,8 +76,13 @@ private:
     std::atomic<bool> m_running{false};
     std::thread m_rxThread;
 
+    // Flips one random bit of octets [begin, end) of data. Caller holds m_mutex
+    void flipBit(uint8_t* data, size_t begin, size_t end);
+    bool chance(double rate); // Caller holds m_mutex
+
     mutable std::mutex m_mutex;
     Stats m_stats;
+    std::mt19937 m_rng;
 };
 
 } // namespace stack

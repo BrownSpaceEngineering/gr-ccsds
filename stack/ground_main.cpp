@@ -74,7 +74,12 @@ void usage() {
                  "                        run (default 0, until stopped)\n"
                  "  --beacons PATH        listen: JSON lines file for the beacons (default <out>/beacons.jsonl)\n"
                  "  --count N             uplink: SYN bursts to send, one a second (default 20)\n"
-                 "  --verbose             echo the event log to stderr\n");
+                 "  --verbose             echo the event log to stderr\n"
+                 "  --drop-rate P         simulated loss: chance each frame is lost, both ways (default 0)\n"
+                 "  --corrupt-rate P      simulated loss: chance one bit of each frame is flipped, both ways\n"
+                 "  --uplink-drop-rate P, --uplink-corrupt-rate P, --downlink-drop-rate P, --downlink-corrupt-rate P\n"
+                 "                        the same for one direction only\n"
+                 "  --loss-seed N         seed for the simulated loss (default 1)\n");
 }
 
 std::atomic<bool> g_stop{false};
@@ -272,7 +277,9 @@ void writeJson(const std::string& path, const RunResult& r, int rc, const RadioU
         << ", \"beacons\": " << s.telemetryIn << ", \"pusp_in\": " << s.puspIn << ", \"cfdp_pdus_out\": "
         << s.cfdpPdusOut << ", \"cfdp_file_data_out\": " << s.cfdpFileDataOut << ", \"cfdp_pdus_in\": "
         << s.cfdpPdusIn << ", \"naks_in\": " << s.naksIn << ", \"turns_taken\": " << c.turnsTaken
-        << ", \"link_drops\": " << c.linkDrops << "},\n";
+        << ", \"link_drops\": " << c.linkDrops << ", \"sim_uplink_dropped\": " << radio.uplinkDropped
+        << ", \"sim_uplink_corrupted\": " << radio.uplinkCorrupted << ", \"sim_downlink_dropped\": "
+        << radio.downlinkDropped << ", \"sim_downlink_corrupted\": " << radio.downlinkCorrupted << "},\n";
     // PUSP directives this side sent, by number (pusp.h): SYN 1 counts link attempts, SWC 6 turns given away
     out << "  \"pusp_sent\": [";
     for (size_t i = 0; i < c.sent.size(); i++) {
@@ -337,6 +344,13 @@ int main(int argc, char** argv) {
             else if (a == "--listen") listenS = std::stoi(next());
             else if (a == "--count") count = std::stoi(next());
             else if (a == "--verbose") verbose = true;
+            else if (a == "--drop-rate") radio.uplinkDropRate = radio.downlinkDropRate = std::stod(next());
+            else if (a == "--corrupt-rate") radio.uplinkCorruptRate = radio.downlinkCorruptRate = std::stod(next());
+            else if (a == "--uplink-drop-rate") radio.uplinkDropRate = std::stod(next());
+            else if (a == "--uplink-corrupt-rate") radio.uplinkCorruptRate = std::stod(next());
+            else if (a == "--downlink-drop-rate") radio.downlinkDropRate = std::stod(next());
+            else if (a == "--downlink-corrupt-rate") radio.downlinkCorruptRate = std::stod(next());
+            else if (a == "--loss-seed") radio.lossSeed = static_cast<uint32_t>(std::stoul(next()));
             else {
                 usage();
                 return 2;
@@ -470,9 +484,6 @@ int main(int argc, char** argv) {
                     rc = 2;
                 } else {
                     file.commands.push_back(UplinkCommand::updateDisplay(bitmap));
-                    std::fprintf(stderr,
-                                 "[ground] warning: the uplink file is now over 8 KiB, but the flight CFDP MAX_FILE_SIZE "
-                                 "is 4096 (a placeholder in cfdp_task.h)\n");
                 }
             }
             if (takePhoto) {
