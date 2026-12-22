@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <thread> 
+#include <atomic>
 #include <iostream>
 #include <bitset>
 #include <vector>
@@ -362,6 +363,8 @@ public:
     // the frame's primary header (such as a radio checksum) are ignored. Returns false if
     // the frame is too short or too long to hold.
     bool ReceiveFrame(const uint8_t* frame, size_t length);
+    // Frames the receive path discarded because their FECF didn't match
+    uint64_t CrcErrorCount() const { return m_crcErrorCount.load(); }
 private:
     /**
      * @brief Turns the configured transfer frame length into a data zone length.
@@ -437,7 +440,7 @@ private:
     // Receive side variables
     ThreadSafeQueue<BitBuffer<MAX_TRANSFER_FRAME_LENGTH>> m_receptionQueue; // Thread-safe queue containing raw bytes received from the C&S-SL layer
     std::array<RxVirtualChannelState, NUM_ACTIVE_CHANNELS> m_rxVirtualChannels; // Receiving states tracked independently for each active VC
-    uint64_t m_crcErrorCount = 0; // Global counter tracking frames discarded due to checksum failures
+    std::atomic<uint64_t> m_crcErrorCount{0}; // Global counter tracking frames discarded due to checksum failures
     std::thread m_receptionThread; // Thread handle managing the background AllFramesReception processing loop
     std::thread m_packetsWriterThread; // Writes received packets out to disc
 

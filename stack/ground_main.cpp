@@ -268,6 +268,7 @@ void writeJson(const std::string& path, const RunResult& r, int rc, const RadioU
     out << "  \"stats\": {\"bursts_sent\": " << radio.burstsSent << ", \"bursts_refused\": " << radio.framesRefused
         << ", \"captures\": " << radio.captures << ", \"undecodable\": " << radio.decodeFailures
         << ", \"frames_in\": " << s.framesIn << ", \"frames_rejected\": " << s.framesRejected
+        << ", \"frames_crc_failed\": " << s.framesCrcFailed
         << ", \"beacons\": " << s.telemetryIn << ", \"pusp_in\": " << s.puspIn << ", \"cfdp_pdus_out\": "
         << s.cfdpPdusOut << ", \"cfdp_file_data_out\": " << s.cfdpFileDataOut << ", \"cfdp_pdus_in\": "
         << s.cfdpPdusIn << ", \"naks_in\": " << s.naksIn << ", \"turns_taken\": " << c.turnsTaken
@@ -575,10 +576,10 @@ int main(int argc, char** argv) {
     auto s = ground.stats();
     auto c = ground.pusp().counters();
     std::fprintf(stderr,
-                 "[ground] radio: %u bursts sent, %u refused, %u captures, %u undecodable; frames in %u (%u rejected); "
+                 "[ground] radio: %u bursts sent, %u refused, %u captures, %u undecodable; frames in %u (%u rejected, %u failed CRC); "
                  "beacons %u, PUSP in %u; CFDP PDUs out %u, in %u; PUSP turns taken %u, link drops %u\n",
                  r.burstsSent, r.framesRefused, r.captures, r.decodeFailures, s.framesIn, s.framesRejected,
-                 s.telemetryIn, s.puspIn, s.cfdpPdusOut, s.cfdpPdusIn, c.turnsTaken, c.linkDrops);
+                 s.framesCrcFailed, s.telemetryIn, s.puspIn, s.cfdpPdusOut, s.cfdpPdusIn, c.turnsTaken, c.linkDrops);
     if (!jsonPath.empty()) {
         writeJson(jsonPath, result, rc, r, s, c);
     }

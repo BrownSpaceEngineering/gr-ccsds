@@ -117,6 +117,7 @@ public:
     struct Stats {
         unsigned framesIn = 0;
         unsigned framesRejected = 0; // Wrong TFVN or SCID, or a VC this side does not accept
+        unsigned framesCrcFailed = 0; // Passed those checks, then failed USLP's FECF check (bit errors the FEC missed)
         unsigned cfdpPdusOut = 0;
         unsigned cfdpFileDataOut = 0;
         unsigned cfdpPdusIn = 0;

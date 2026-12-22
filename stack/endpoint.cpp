@@ -499,7 +499,9 @@ size_t Endpoint::outboundPending() const {
 
 Endpoint::Stats Endpoint::stats() const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_stats;
+    Stats s = m_stats;
+    s.framesCrcFailed = static_cast<unsigned>(m_uslp->CrcErrorCount());
+    return s;
 }
 
 } // namespace stack
