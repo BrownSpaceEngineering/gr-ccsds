@@ -49,7 +49,8 @@ LIBS := $(USLP_LIB) $(SPP_LIB)
 
 # Flight sources compiled on the host for test_flight_vectors, with stub headers for FreeRTOS
 FLIGHT_STUBS := test/flight_stubs
-FLIGHT_CFLAGS := -std=gnu11 -O0 -g -w -I$(FLIGHT_STUBS) -I$(FLIGHT)/ccsds -I$(FLIGHT)/tasks/cfdp -I$(FLIGHT) $(SANFLAGS)
+# -MMD -MP: flight objects rebuild when a flight header changes (a stale one parses with the old struct layouts)
+FLIGHT_CFLAGS := -std=gnu11 -O0 -g -w -MMD -MP -I$(FLIGHT_STUBS) -I$(FLIGHT)/ccsds -I$(FLIGHT)/tasks/cfdp -I$(FLIGHT) $(SANFLAGS)
 FLIGHT_OBJS := build/flight/spp.o build/flight/uslp.o build/flight/uplink_parse.o build/flight/cfdp_pdu_parse.o build/flight/flight_shim.o
 
 BINS := bin/pvdx_ground bin/offline_runthrough bin/test_flight_vectors bin/sat_sim

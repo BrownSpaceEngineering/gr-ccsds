@@ -14,6 +14,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -477,6 +478,32 @@ void uplinkFile() {
 
 } // namespace
 
+// A beacon the flatsat's AT86RF215 sent (FEC on, PVDXos main 0c57157), recorded with the HackRF and cut after its SFD
+// (1200 octets, as pvdx_trx.py captures them): the ground's FEC decoder must turn it back into a frame the flight
+// parser accepts, CRC included. Pins the code (generator order, inverted outputs) to the real chip.
+void recordedBeacon() {
+    std::printf("\n-- Recorded flatsat beacon (FEC) --\n");
+    std::ifstream in("test/vectors/flatsat_beacon_after_sfd.hex");
+    std::string hex((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<uint8_t> capture;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        capture.push_back(static_cast<uint8_t>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+    }
+    check(!capture.empty(), "the recording is there (test/vectors/flatsat_beacon_after_sfd.hex)");
+    std::string why;
+    auto frame = decodeAfterSfd(capture.data(), capture.size(), &why);
+    check(frame.has_value(), "ground FEC-decodes the recorded beacon" + (frame ? "" : ": " + why));
+    if (!frame) {
+        return;
+    }
+    std::vector<uint8_t> copy = *frame;
+    fv_frame_t f{};
+    check(fv_frame_parse(copy.data(), copy.size(), &f) == 0, "flight uslp_transfer_frame_parse accepts it (FECF)");
+    const std::string callsign(pvdx::SAT_SPP_CALLSIGN.begin(), pvdx::SAT_SPP_CALLSIGN.end());
+    check(std::string(frame->begin(), frame->end()).find(callsign) != std::string::npos,
+          "it carries the satellite's callsign");
+}
+
 int main() {
     std::FILE* quiet = std::freopen("/dev/null", "w", stderr); // USLP and CFDP log to stderr per frame
     (void)quiet;
@@ -484,6 +511,7 @@ int main() {
     groundToFlight();
     flightToGround();
     uplinkFile();
+    recordedBeacon();
     std::printf("\n%s (%d failed)\n", failures == 0 ? "All flight vector tests PASSED" : "Flight vector tests FAILED",
                 failures);
     return failures == 0 ? 0 : 1;
