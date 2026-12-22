@@ -47,12 +47,41 @@ def randomized_header_prefix(tfvn=0b1100, scid=0x0001, nbits=12):
     return out
 
 
-# SFD 0x7209 sent LSB first (90 4E), see stack/phy.h, then the 12 frame bits that never change. The preamble isn't
+# FEC (stack/phy.cpp fecEncode): the satellite's AT86RF215 codes everything after the SFD with IEEE 802.15.4g's NRNSC
+# rate-1/2 K=4 code, outputs of 1 + D^2 + D^3 then 1 + D + D^2 + D^3, both inverted
+FEC_G0, FEC_G1 = 0b1101, 0b1111
+
+
+def fec_encode_bits(bits):
+    """Coded bits for input bits (a str of '0'/'1'), starting from state 0, without the tail."""
+    state, out = 0, ""
+    for c in bits:
+        w = int(c) | (state << 1)
+        out += str(1 - bin(FEC_G0 & w).count("1") % 2) + str(1 - bin(FEC_G1 & w).count("1") % 2)
+        state = w & 7
+    return out
+
+
+def fec_unencode(coded):
+    """The input octets of error-free coded octets (a burst the stack built): each input bit is its pair's second bit,
+    inverted, XOR the three before it."""
+    bits = "".join(format(b, "08b") for b in coded)
+    state, out = 0, []
+    for i in range(0, len(bits) - 1, 2):
+        u = (1 - int(bits[i + 1])) ^ (bin(state & 7).count("1") % 2)
+        out.append(u)
+        state = (state << 1) | u
+    whole = len(out) // 8 * 8
+    return bytes(int("".join(map(str, out[k:k + 8])), 2) for k in range(0, whole, 8))
+
+
+# SFD 0x7209 sent LSB first (90 4E), see stack/phy.h, then the 12 frame bits that never change, coded (24 bits). The preamble isn't
 # used: from the flatsat it often arrives garbled (16 of its 63 bits wrong in a recording where the SFD and frame
 # were clean), and a code that included its last 16 bits found 5 of 54 frames there instead of 47.
-# 28 bits keep false syncs in noise rare (about one every 12 s at a 2-bit threshold).
+# 40 bits keep false syncs in noise rare (28 gave about one every 12 s at a 2-bit threshold).
 HEADER_PREFIX = randomized_header_prefix()
-ACCESS_CODE = format(0x90, "08b") + format(0x4E, "08b") + HEADER_PREFIX
+CODED_PREFIX = fec_encode_bits(HEADER_PREFIX)
+ACCESS_CODE = format(0x90, "08b") + format(0x4E, "08b") + CODED_PREFIX
 
 STATION_CALLSIGN = "AC1VL"  # Every transmission identifies with it (stack/pvdx_profile.h has it space padded)
 SFD_OCTETS = bytes([0x90, 0x4E])
@@ -76,7 +105,7 @@ def carries_callsign(burst, callsign):
     from the ground stack does in its SPP secondary header."""
     sfd = burst.find(SFD_OCTETS)
     field = callsign.upper().ljust(6)[:6].encode()
-    return sfd >= 0 and field in derandomize(burst[sfd + len(SFD_OCTETS):])
+    return sfd >= 0 and field in derandomize(fec_unencode(burst[sfd + len(SFD_OCTETS):]))
 
 
 MORSE = {
@@ -132,11 +161,51 @@ def sensitivity(samp_rate):
     return 2 * math.pi * (H * SYMBOL_RATE / 2) / samp_rate
 
 
-class SfdCapture(gr.sync_block):
-    """After each "sfd" tag, collects `octets` octets (MSB first) and sends them by UDP."""
+# A capture is sent as soon as it holds the whole coded frame, whose length is in the USLP primary header (octets 4-5,
+# frame length - 1) once that is decoded, rather than after all of --capture: a short frame such as the satellite's
+# SYN_ACK would otherwise wait 192 ms for 1200 coded octets, and the ground's reply would land after the satellite has
+# given up on it (its SYN_RECV timeout is 1 s). If the header doesn't decode (bit errors), the whole --capture is sent.
+HEADER_INFO_OCTETS = 7  # The USLP primary header up to the frame length
+FEC_TAIL_BITS = 3
+EARLY_MARGIN_BITS = 64  # Coded bits past the frame's end, for the ground's Viterbi decoder to settle
 
-    def __init__(self, octets, host, port):
+
+def coded_frame_bits(cap):
+    """Coded bits of the whole frame a capture starts with, from its decoded header, or None if it doesn't decode."""
+    if len(cap) < 2 * 8 * HEADER_INFO_OCTETS:
+        return None
+    bits = cap[:2 * 8 * HEADER_INFO_OCTETS]
+    coded = bytes(int("".join(map(str, bits[k:k + 8])), 2) for k in range(0, len(bits), 8))
+    head = derandomize(fec_unencode(coded))
+    if len(head) < 6 or head[0] >> 4 != 0b1100:  # TFVN, stack/pvdx_profile.h
+        return None
+    length = ((head[4] << 8) | head[5]) + 1
+    return 2 * (8 * length + FEC_TAIL_BITS) + EARLY_MARGIN_BITS
+
+
+class Capture(list):
+    """The bits of one capture in progress, and how many it needs (all of --capture until the header has decoded)."""
+
+    def __init__(self, bits, want):
+        super().__init__(bits)
+        self.want = want
+        self.sized = False
+
+    def size(self):
+        if not self.sized and len(self) >= 2 * 8 * HEADER_INFO_OCTETS:
+            self.sized = True
+            frame_bits = coded_frame_bits(self)
+            if frame_bits is not None:
+                self.want = min(self.want, frame_bits)
+
+
+class SfdCapture(gr.sync_block):
+    """After each "sfd" tag, collects up to `octets` octets (MSB first), or the whole frame if that's shorter, and sends
+    them by UDP."""
+
+    def __init__(self, octets, host, port, dump=None):
         gr.sync_block.__init__(self, "sfd_capture", in_sig=[np.uint8], out_sig=None)
+        self.dump = dump  # File each capture is appended to as "<unix time> <hex>", or None
         self.nbits = octets * 8
         self.dest = (host, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -148,6 +217,9 @@ class SfdCapture(gr.sync_block):
         data = np.packbits(np.array(bits, dtype=np.uint8)).tobytes()
         self.sock.sendto(data, self.dest)
         self.sent += 1
+        if self.dump is not None:
+            self.dump.write(f"{time.time():.3f} {data.hex()}\n")
+            self.dump.flush()
 
     def work(self, input_items, output_items):
         n = len(input_items[0])
@@ -164,12 +236,18 @@ class SfdCapture(gr.sync_block):
         # Captures already running take bits from the start of this window
         cuts = [(0, cap) for cap in self.active]
         # The access code ends inside the frame, so each capture starts with the frame bits it already matched
-        cuts += [(t.offset - start, [int(b) for b in HEADER_PREFIX]) for t in tags]
+        cuts += [(t.offset - start, Capture([int(b) for b in CODED_PREFIX], self.nbits)) for t in tags]
         self.active = []
         for index, cap in cuts:
-            cap.extend(bits[index:index + self.nbits - len(cap)].tolist())
-            if len(cap) >= self.nbits:
-                self.send(cap)
+            pos = index
+            if not cap.sized:  # The header first, so the capture knows how long it needs to be
+                header = bits[pos:pos + max(0, 2 * 8 * HEADER_INFO_OCTETS - len(cap))].tolist()
+                cap.extend(header)
+                pos += len(header)
+                cap.size()
+            cap.extend(bits[pos:pos + max(0, cap.want - len(cap))].tolist())
+            if len(cap) >= cap.want:
+                self.send(cap[:cap.want // 8 * 8])
             else:
                 self.active.append(cap)
         return len(bits)
@@ -234,7 +312,8 @@ def hackrf(kind, args):
 class Radio:
     def __init__(self, args):
         self.args = args
-        self.capture = SfdCapture(args.capture, args.stack_host, args.rx_port)
+        self.capture = SfdCapture(args.capture, args.stack_host, args.rx_port,
+                                  open(args.capture_dump, "a") if args.capture_dump else None)
         self.rx_tb = None
         self.last_id = None  # time.monotonic() of the last CW ID
         self.rx_periods = 0  # --rx-record files written
@@ -329,13 +408,16 @@ def main():
     p.add_argument("--tx-port", type=int, default=5000, help="bursts from the stack")
     p.add_argument("--rx-port", type=int, default=5001, help="captures to the stack")
     p.add_argument("--stack-host", default="127.0.0.1")
-    p.add_argument("--capture", type=int, default=1100, help="octets sent after each SFD")
+    p.add_argument("--capture", type=int, default=1200,
+                   help="octets sent after each SFD: the coded longest downlink frame (stack link.h GROUND_CAPTURE_LENGTH)")
     p.add_argument("--threshold", type=int, default=2, help="access code bit errors allowed")
     p.add_argument("--hang-ms", type=float, default=50, help="wait this long for more bursts before TX")
     p.add_argument("--timing", action="store_true", help="print wall-clock times of TX, RX restarts and SFDs")
     p.add_argument("--loopback", action="store_true", help="no hardware: TX samples go into the RX chain")
     p.add_argument("--rx-record", default="", metavar="PREFIX",
                    help="debugging: save each RX period's samples (complex64, --samp-rate) to PREFIX_<n>_<unix time>.c64")
+    p.add_argument("--capture-dump", default="", metavar="FILE",
+                   help="debugging: append each capture sent to the stack to FILE as '<unix time> <hex>'")
     p.add_argument("--callsign", default=STATION_CALLSIGN,
                    help="station callsign: sent in Morse at start, end and every --id-interval, and required in every "
                         "burst's frame (default %(default)s)")
