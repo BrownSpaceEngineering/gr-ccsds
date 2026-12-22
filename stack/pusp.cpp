@@ -186,6 +186,12 @@ void Pusp::onDirective(uint8_t directive, uint8_t notifs) {
             if (directive == PUSP_YLD_ACK) {
                 send(PUSP_SWC);
                 enter(State::EstablishRecv);
+            } else if (m_role == Role::Ground && directive == PUSP_SYN_ACK) {
+                // The satellite missed our SRT (it re-sends SYN_ACK until it hears one), so the YLDs after it mean
+                // nothing to it. SRT alone now, the YLD a retry later: back to back, the second burst can land while
+                // the satellite times out again and transmits
+                send(PUSP_SRT);
+                m_retryDeadline = Clock::now() + RETRY;
             }
             break;
         case State::EstablishSend:
