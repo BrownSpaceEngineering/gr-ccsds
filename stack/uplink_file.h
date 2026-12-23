@@ -19,7 +19,7 @@ namespace stack {
 
 // Command values in the order of uplink_parse.h (numbered from 0, see its TODO)
 enum class UplinkCmd : uint16_t {
-  ENABLE_DISABLE_DEVICE = 0,
+  RESERVED_0 = 0, // Was ENABLE_DISABLE_DEVICE (removed); kept so the other values don't move. Both sides reject it
   UPDATE_DISPLAY,
   TAKE_IV_CURVE,
   SEND_IV_CURVE,
@@ -67,7 +67,6 @@ struct UplinkCommand {
   updateDisplay(const std::vector<uint8_t> &bitmap); // 8192 octets
   static UplinkCommand sendPhoto(int32_t count);
   static UplinkCommand takePhoto(uint32_t unixSeconds);
-  static UplinkCommand enableDevice(uint16_t device, bool enabled);
   static UplinkCommand setAdcsOpMode(uint16_t mode);
   static UplinkCommand
   setPowerMode(uint16_t mode); // 0 AUTO, 1 FORCE_LOW, 2 FORCE_HIGH (states.h)

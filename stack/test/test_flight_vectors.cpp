@@ -421,8 +421,7 @@ void uplinkFile() {
     // Apply both maps and the coils: as built, with coil x reversed
     const std::vector<uint8_t> adcsConfig = {0x07, 1, 2, 3, 1, 2, 3, 0x0F};
     const std::vector<uint8_t> adcsOverride = {1, 0x00, 0x1E}; // B-dot only for 30 min
-    file.commands = {UplinkCommand::enableDevice(3, true),
-                     UplinkCommand::updateDisplay(bitmap),
+    file.commands = {UplinkCommand::updateDisplay(bitmap),
                      UplinkCommand{UplinkCmd::TAKE_IV_CURVE, four},
                      UplinkCommand{UplinkCmd::SEND_IV_CURVE, {0}},
                      UplinkCommand{UplinkCmd::TRANSMIT_ON_OFF, {1}},
@@ -444,7 +443,7 @@ void uplinkFile() {
     const size_t count = file.commands.size();
     bool order = ok && nCmds == count;
     for (uint16_t i = 0; order && i < count; i++) {
-        order = types[i] == i;
+        order = types[i] == i + 1; // Every command type in order, from 1: type 0 is reserved
     }
     check(ok, "flight uplink_packet_parse accepts all " + std::to_string(count) + " commands");
     std::string got;
@@ -470,8 +469,11 @@ void uplinkFile() {
     UplinkFile one;
     one.commands = {UplinkCommand::setPowerMode(3)};
     bothReject(buildUplinkFile(one), "power override 3");
-    one.commands = {UplinkCommand::enableDevice(12, true)};
-    bothReject(buildUplinkFile(one), "device 12 (NUM_DEVICES is 12)");
+    // The builder refuses type 0, so patch a valid command's type field (right after the 16-octet preamble)
+    bad = buildUplinkFile(UplinkFile{0, {UplinkCommand::sendPhoto(1)}});
+    bad[UPLINK_PREAMBLE_SIZE] = 0;
+    bad[UPLINK_PREAMBLE_SIZE + 1] = 0;
+    bothReject(bad, "command type 0 (reserved, was ENABLE_DISABLE_DEVICE)");
     one.commands = {UplinkCommand::setAdcsOpMode(2)};
     bothReject(buildUplinkFile(one), "ADCS op mode 2");
     bad = buildUplinkFile(UplinkFile{0, {UplinkCommand::sendPhoto(1)}});

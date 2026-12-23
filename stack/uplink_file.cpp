@@ -10,8 +10,7 @@ namespace stack {
 
 namespace {
 
-// fsw/PVDXosV2/src/globals.h NUM_DEVICES, and telemetry/telemetry.h TEL_ADCS_OPMODE_COUNT
-constexpr uint16_t FLIGHT_NUM_DEVICES = 12;
+// fsw/PVDXosV2/src/telemetry/telemetry.h TEL_ADCS_OPMODE_COUNT
 constexpr uint16_t FLIGHT_ADCS_OPMODE_COUNT = 2;
 // src/states.h NUM_POWER_OVERRIDES (AUTO, FORCE_LOW, FORCE_HIGH), checked since flight commit c0a356e
 constexpr uint16_t FLIGHT_NUM_POWER_OVERRIDES = 3;
@@ -39,7 +38,7 @@ uint16_t first16(const std::vector<uint8_t>& data) {
 
 uint32_t uplinkCommandDataSize(UplinkCmd type) {
     switch (type) {
-        case UplinkCmd::ENABLE_DISABLE_DEVICE: return 3;
+        case UplinkCmd::RESERVED_0: break;
         case UplinkCmd::UPDATE_DISPLAY: return UPLINK_DISPLAY_BITMAP_SIZE;
         case UplinkCmd::TAKE_IV_CURVE: return 4;
         case UplinkCmd::SEND_IV_CURVE: return 1;
@@ -61,7 +60,7 @@ uint32_t uplinkCommandDataSize(UplinkCmd type) {
 
 const char* uplinkCommandName(UplinkCmd type) {
     switch (type) {
-        case UplinkCmd::ENABLE_DISABLE_DEVICE: return "ENABLE_DISABLE_DEVICE";
+        case UplinkCmd::RESERVED_0: return "RESERVED_0";
         case UplinkCmd::UPDATE_DISPLAY: return "UPDATE_DISPLAY";
         case UplinkCmd::TAKE_IV_CURVE: return "TAKE_IV_CURVE";
         case UplinkCmd::SEND_IV_CURVE: return "SEND_IV_CURVE";
@@ -106,13 +105,6 @@ UplinkCommand UplinkCommand::takePhoto(uint32_t unixSeconds) {
     return c;
 }
 
-UplinkCommand UplinkCommand::enableDevice(uint16_t device, bool enabled) {
-    UplinkCommand c{UplinkCmd::ENABLE_DISABLE_DEVICE, {}};
-    put16(c.data, device);
-    c.data.push_back(enabled ? 1 : 0);
-    return c;
-}
-
 UplinkCommand UplinkCommand::setAdcsOpMode(uint16_t mode) {
     UplinkCommand c{UplinkCmd::SET_ADCS_OP_MODE, {}};
     put16(c.data, mode);
@@ -131,6 +123,9 @@ std::vector<uint8_t> buildUplinkFile(const UplinkFile& file) {
     }
     uint32_t messageSize = 0;
     for (const auto& cmd : file.commands) {
+        if (cmd.type == UplinkCmd::RESERVED_0) {
+            throw std::invalid_argument("command type 0 is reserved (was ENABLE_DISABLE_DEVICE)");
+        }
         if (cmd.type >= UplinkCmd::COUNT || cmd.data.size() != uplinkCommandDataSize(cmd.type)) {
             throw std::invalid_argument(std::string("wrong data size for ") + uplinkCommandName(cmd.type));
         }
@@ -186,7 +181,7 @@ std::optional<UplinkFile> parseUplinkFile(const std::vector<uint8_t>& bytes, std
         }
         const uint16_t type = reader.read_u16();
         const uint32_t size = reader.read_u32();
-        if (type >= static_cast<uint16_t>(UplinkCmd::COUNT)) {
+        if (type == static_cast<uint16_t>(UplinkCmd::RESERVED_0) || type >= static_cast<uint16_t>(UplinkCmd::COUNT)) {
             return fail("unknown command type " + std::to_string(type));
         }
         const auto cmdType = static_cast<UplinkCmd>(type);
@@ -201,9 +196,6 @@ std::optional<UplinkFile> parseUplinkFile(const std::vector<uint8_t>& bytes, std
             cmd.data.push_back(reader.read_u8());
         }
 
-        if (cmdType == UplinkCmd::ENABLE_DISABLE_DEVICE && (first16(cmd.data) >= FLIGHT_NUM_DEVICES || cmd.data[2] > 1)) {
-            return fail("device or state out of range");
-        }
         if (cmdType == UplinkCmd::SET_ADCS_OP_MODE && first16(cmd.data) >= FLIGHT_ADCS_OPMODE_COUNT) {
             return fail("ADCS op mode out of range");
         }

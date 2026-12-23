@@ -3,7 +3,7 @@
 // sizes, VC rules and PUSP satellite role. It checks the wiring, not the flight code; see
 // test_flight_vectors.cpp for that.
 //
-//   1. Uplink: SET_UNIX_TIME + UPDATE_DISPLAY + ENABLE_DISABLE_DEVICE as a CFDP file on VC 4
+//   1. Uplink: SET_UNIX_TIME + UPDATE_DISPLAY + SET_ADCS_OP_MODE as a CFDP file on VC 4
 //   2. Downlink: SEND_PHOTO uplinked, then the satellite sends the image file on VC 1
 //   3. Both again with 7% frame loss and 3% bit errors: there must be NAKs and retransmits
 
@@ -78,7 +78,7 @@ bool runScenarios(Endpoint& ground, Endpoint& sat, const std::string& out, const
         bitmap[i] = static_cast<uint8_t>((i * 7 + groundSeq) & 0xFF);
     }
     file.commands = {UplinkCommand::setUnixTime(file.timestamp), UplinkCommand::updateDisplay(bitmap),
-                     UplinkCommand::enableDevice(3, true)};
+                     UplinkCommand::setAdcsOpMode(1)};
     auto parsed = uplink(ground, sat, file, groundSeq, out, &ok);
     if (parsed) {
         ok &= check(parsed->timestamp == file.timestamp && parsed->commands == file.commands,
