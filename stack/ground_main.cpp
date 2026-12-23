@@ -79,7 +79,13 @@ void usage() {
                  "  --corrupt-rate P      simulated loss: chance one bit of each frame is flipped, both ways\n"
                  "  --uplink-drop-rate P, --uplink-corrupt-rate P, --downlink-drop-rate P, --downlink-corrupt-rate P\n"
                  "                        the same for one direction only\n"
-                 "  --loss-seed N         seed for the simulated loss (default 1)\n");
+                 "  --loss-seed N         seed for the simulated loss (default 1)\n"
+                 "  --power MODE          power override sent in every PUSP directive: no_change (default), force_low,\n"
+                 "                        auto or force_high\n"
+                 "  --enable-tx           allow the satellite to transmit again (PUSP ENABLE_TX in every directive): a\n"
+                 "                        satellite told to stop (TRANSMIT_ON_OFF off) ignores a SYN without it\n"
+                 "  --sband               open a UHF + S-band pass: the satellite sends CFDP down on S-band, which\n"
+                 "                        this program doesn't receive (only the uplink completes)\n");
 }
 
 std::atomic<bool> g_stop{false};
@@ -193,10 +199,16 @@ int runListen(Endpoint& ground, int listenS) {
     return 0;
 }
 
+// PUSP notification flags sent with every directive (--power, --sband): the satellite reads its power override from
+// every directive, and the pass type (UHF only, or UHF + S-band) from the SYN
+uint8_t g_linkNotifs = 0;
+
 bool waitForLink(Endpoint& ground, int attempts, int* attemptsUsed) {
     for (int attempt = 1; attempt <= attempts && !shouldEnd(); attempt++) {
         *attemptsUsed = attempt;
-        ground.pusp().openLink(0); // UHF-only pass: this program does not receive S-band
+        // On an S-band pass (--sband) the satellite sends every CFDP PDU down on S-band, which this program can't
+        // receive: only the uplink (on UHF) completes
+        ground.pusp().openLink(g_linkNotifs);
         // SYN is re-sent every second, five times, before the PUSP machine gives up
         for (int i = 0; i < 70 && !shouldEnd(); i++) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -281,6 +293,7 @@ void writeJson(const std::string& path, const RunResult& r, int rc, const RadioU
         << ", \"sim_uplink_corrupted\": " << radio.uplinkCorrupted << ", \"sim_downlink_dropped\": "
         << radio.downlinkDropped << ", \"sim_downlink_corrupted\": " << radio.downlinkCorrupted << "},\n";
     // PUSP directives this side sent, by number (pusp.h): SYN 1 counts link attempts, SWC 6 turns given away
+    out << "  \"notifs\": " << static_cast<unsigned>(g_linkNotifs) << ",\n";
     out << "  \"pusp_sent\": [";
     for (size_t i = 0; i < c.sent.size(); i++) {
         out << (i ? ", " : "") << c.sent[i];
@@ -344,6 +357,19 @@ int main(int argc, char** argv) {
             else if (a == "--listen") listenS = std::stoi(next());
             else if (a == "--count") count = std::stoi(next());
             else if (a == "--verbose") verbose = true;
+            else if (a == "--sband") g_linkNotifs |= PUSP_NOTIF_SBAND_PASS;
+            else if (a == "--enable-tx") g_linkNotifs |= PUSP_NOTIF_ENABLE_TX;
+            else if (a == "--power") {
+                const std::string v = next();
+                g_linkNotifs &= static_cast<uint8_t>(~PUSP_NOTIF_POWER_MASK);
+                if (v == "force_low") g_linkNotifs |= PUSP_NOTIF_POWER_FORCE_LOW;
+                else if (v == "auto") g_linkNotifs |= PUSP_NOTIF_POWER_AUTO;
+                else if (v == "force_high") g_linkNotifs |= PUSP_NOTIF_POWER_FORCE_HIGH;
+                else if (v != "no_change") {
+                    usage();
+                    return 2;
+                }
+            }
             else if (a == "--drop-rate") radio.uplinkDropRate = radio.downlinkDropRate = std::stod(next());
             else if (a == "--corrupt-rate") radio.uplinkCorruptRate = radio.downlinkCorruptRate = std::stod(next());
             else if (a == "--uplink-drop-rate") radio.uplinkDropRate = std::stod(next());

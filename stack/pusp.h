@@ -45,6 +45,7 @@ constexpr uint8_t PUSP_NOTIF_POWER_NO_CHANGE = 0u << PUSP_NOTIF_POWER_SHIFT;
 constexpr uint8_t PUSP_NOTIF_POWER_FORCE_LOW = 1u << PUSP_NOTIF_POWER_SHIFT;
 constexpr uint8_t PUSP_NOTIF_POWER_AUTO = 2u << PUSP_NOTIF_POWER_SHIFT;
 constexpr uint8_t PUSP_NOTIF_POWER_FORCE_HIGH = 3u << PUSP_NOTIF_POWER_SHIFT;
+constexpr uint8_t PUSP_NOTIF_POWER_MASK = 3u << PUSP_NOTIF_POWER_SHIFT;
 
 const char *puspDirectiveName(uint8_t directive);
 
