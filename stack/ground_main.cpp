@@ -561,9 +561,25 @@ int main(int argc, char** argv) {
             for (int p = 0; rc == 0 && p < receive; p++) {
                 ReceivedFile f;
                 Endpoint::Result got;
-                if (!waitTransfer(
-                        [&](std::chrono::milliseconds t, Endpoint::Result* o) { return ground.waitReceiver(t, o); },
-                        timeoutS, &got)) {
+                bool arrived = waitTransfer(
+                    [&](std::chrono::milliseconds t, Endpoint::Result* o) { return ground.waitReceiver(t, o); }, timeoutS,
+                    &got);
+                if (!arrived && shouldEnd()) {
+                    // At the deadline the receiver may be past the checksum, waiting only for the satellite's ACK of its
+                    // Finished (lost, with the resend not due before the deadline: CFDP_ACK_TIMEOUT_S). Closing its port
+                    // ends the transaction, and Endpoint::receiveFile() keeps such a file: collect it rather than report
+                    // a verified file as missing. A receiver short of the checksum still fails, so it stays "missing"
+                    ground.cancelReceive();
+                    Endpoint::Result late;
+                    if (ground.waitReceiver(std::chrono::seconds(2), &late) && late.status == CFDP_OK) {
+                        std::fprintf(stderr,
+                                     "[ground] file %d verified; the pass ended before the satellite acknowledged Finished\n",
+                                     p + 1);
+                        got = late;
+                        arrived = true;
+                    }
+                }
+                if (!arrived) {
                     std::fprintf(stderr, "[ground] file %d did not arrive%s\n", p + 1,
                                  shouldEnd() ? " before the run ended"
                                              : (" in " + std::to_string(timeoutS) + " s").c_str());
